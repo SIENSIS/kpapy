@@ -83,15 +83,15 @@ Database group or connection, and the primary key when it cannot be detected.
 
 ### `where(array|Closure|string $field, mixed $value = null): static`
 
-Limits **every** operation: list, details, writes, deletion, custom operations and bulk actions. A record outside it is `404`. Equality conditions are also **enforced on write**: the field cannot be sent by the client and is always saved with that value.
+Limits **every** operation: list, details, writes, deletion, custom operations and bulk actions. A record outside it is `404`. Equality conditions are also **enforced on write**: the field cannot be sent by the client and is always saved with that value (also as `table.field`). Since 1.3 **nothing is saved outside the scope**: if the record would leave it (operators, closures, other tables), the write is undone and the answer is `403`.
 
 ```php
 $api->where('user_id', auth()->id());          // own records
 $api->where(['status' => 'published']);
-$api->where('year >=', 2000);                  // only filters (not enforced on write)
+$api->where('year >=', 2000);                  // a write that leaves it is 403
 ```
 
-*Since 1.2.* A **closure** `fn (BaseBuilder $builder, Resource $api)` adds conditions of your own (`OR`, subqueries, joins on other tables through `whereIn()` with a subquery…) to every query of the resource, wrapped in parentheses so an `OR` cannot widen the scope. Values go through the Query Builder (bound and escaped); nothing is enforced on write. A closure that adds no condition is ignored.
+*Since 1.2.* A **closure** `fn (BaseBuilder $builder, Resource $api)` adds conditions of your own (`OR`, subqueries, joins on other tables through `whereIn()` with a subquery…) to every query of the resource, wrapped in parentheses so an `OR` cannot widen the scope. Values go through the Query Builder (bound and escaped). After a write the record must still match (`403` otherwise). A closure that adds no condition is ignored.
 
 ```php
 // Visible to the user: public, or shared with one of their groups
@@ -227,13 +227,13 @@ $api->setTranslations('book_translations', 'book_id', 'locale', ['summary'], ['e
 | Parameter | Example | Notes |
 |---|---|---|
 | `page`, `per_page` | `?page=2&per_page=50` | `per_page` ≤ `maxPerPage` |
-| `cursor` | `?cursor=WyJ…` | Only with `cursorPagination()`; the next one is in `meta.next_cursor` |
+| `cursor` | `?cursor=q8Zk…` | Only with `cursorPagination()`; the next one is in `meta.next_cursor` |
 | `sort` | `?sort=-year,title` | `-` = descending; only sortable fields |
 | `q` | `?q=war` | Search in `searchFields()` (permission `search`) |
 | `filter[field]` | `?filter[author_id]=aB7…` | Equality (permission `filters`) |
 | `filter[field][op]` | `?filter[year][gte]=1970` | Operators below |
-| `fields` | `?fields=title,year` | Sparse fields (any field of the details) |
-| `include` | `?include=author,tags` | Declared relations only |
+| `fields` | `?fields=title,year` | Sparse fields (any field of the details; without the `show` permission, those of the list) |
+| `include` | `?include=author,tags` | Declared relations whose field is returned |
 | `lang` | `?lang=ca`, `?lang=*` | Translated fields |
 | `trashed` | `?trashed=with`, `?trashed=only` | With soft deletes; permission `trash` |
 
@@ -257,7 +257,7 @@ Records per page of this resource (default `Config\Kpapy::$perPage`).
 
 ### `cursorPagination(string $field, string $direction = 'desc'): static`
 
-Cursor pagination instead of pages, for large tables and infinite scroll: `meta.next_cursor` and `links.next` give the next page (`null` at the end). The cursor carries the value of the field and the (masked) id, so the field does not need to be unique.
+Cursor pagination instead of pages, for large tables and infinite scroll: `meta.next_cursor` and `links.next` give the next page (`null` at the end). The cursor carries the value of the field and the (masked) id, so the field does not need to be unique. It is encrypted: the client can only send it back (a changed one is `400`).
 
 ### `withoutTotal(): static`
 
@@ -273,7 +273,7 @@ Does not count the records (very large tables): `meta.total`, `meta.pages` and `
 | show | `GET /r/{id}` | `200` (`304` with `If-None-Match`) | `show` |
 | add | `POST /r` | `201` + `Location` | `add` |
 | edit | `PATCH /r/{id}` (partial), `PUT /r/{id}` (full) | `200` | `edit` (also checked with the record as it would be after the change) |
-| delete | `DELETE /r/{id}` | `204` | `delete` |
+| delete | `DELETE /r/{id}` | `204`; `409 conflict` if another record uses it (foreign key) | `delete` |
 | restore | `POST /r/{id}/restore` | `200` | `restore` |
 | purge | `DELETE /r/{id}?purge=1` | `204` | `purge` |
 | custom operation | `POST /r/{id}/{key}`, `POST /r/{key}` (or `GET`) | `200`/`201`/`204` | its `permission` |
@@ -288,7 +288,7 @@ A method that is not available answers `405` with `Allow`. `bulk`, `restore` and
 
 **Output.** See the [response format](../README_EN.md#response-format): dates in ISO 8601 with time zone, decimals as strings, relation ids masked.
 
-**ETags.** Every record has an `ETag` (a hash of the row); lists have the hash of the body. `If-None-Match` → `304`. `PATCH`, `PUT` and `DELETE` with `If-Match` answer `412` if the record has changed (`*` matches anything). With `Config\Kpapy::$requireIfMatch = true`, writes without `If-Match` answer `428`.
+**ETags.** Every record has an `ETag` (a keyed hash of the row); lists have the hash of the body. `If-None-Match` → `304`. `PATCH`, `PUT` and `DELETE` with `If-Match` answer `412` if the record has changed (`*` matches anything). With `Config\Kpapy::$requireIfMatch = true`, writes without `If-Match` answer `428`.
 
 ---
 
@@ -326,13 +326,13 @@ Stops the operation (or a hook) with an error for the client.
 
 ### `addBulkAction(string $key, Closure $callback, array $options = []): static`
 
-`POST /r/bulk` with `{"action": "<key>", "ids": ["…", "…"]}` (at most 1000 ids). The callback receives the real ids already filtered by `where()` and by the per-record permission: `fn (array $ids, Resource $api): mixed` (a string is returned as `message`). Options: `permission`, `description`. The built-in actions `delete`, `restore` and `purge` are always available (with their permissions). Response:
+`POST /r/bulk` with `{"action": "<key>", "ids": ["…", "…"]}` (at most 1000 ids). The callback receives the real ids already filtered by `where()` and by the per-record permission: `fn (array $ids, Resource $api): mixed` (a string is returned as `message`). Options: `permission`, `description`. Without `permission`, a token with limited scopes needs `resource.<key>` (`resource.list` is not enough). The built-in actions `delete`, `restore` and `purge` are always available (with their permissions). Response:
 
 ```json
 {"data": {"processed": ["aB7…"], "skipped": [{"id": "x", "reason": "not-found"}], "message": "1 books updated."}}
 ```
 
-`reason` is `not-found` or `forbidden`.
+`reason` is `not-found`, `forbidden` or, for a record that could not be deleted or restored, the code of its error (`conflict`, `operation-failed`) with its `detail`. The others are done: each record is independent.
 
 ---
 
@@ -363,7 +363,7 @@ Operations: `list`, `show`, `add`, `edit`, `delete`, `trash`, `restore`, `purge`
 
 **How each decision is made** (for each operation and record):
 
-1. Without soft deletes, `trash` and `restore` are denied; `restore` and `purge` also need `trash`.
+1. Without soft deletes, `trash` and `restore` are denied and `purge` is the same as `delete`; with them, `restore` and `purge` also need `trash`.
 2. The **token's scopes** (if the request has a token and `checkScopes` is on): the operation must be in them.
 3. The **permission resolver** answers `true`, `false` or `null`. `false` denies: the resolver has the last word on denying.
 4. A `setPermission()` rule of the resource decides.
@@ -598,15 +598,19 @@ AuthRoutes::register($routes, 'api/v1', [], \App\Controllers\Api\Login::class);
 | `POST /auth/token` | `kpapy:login` | Step 1: `{"email", "password", "device_name"?, "scopes"?}` → `202` with a challenge |
 | `POST /auth/token/verify` | `kpapy:login` | Step 2: `{"challenge", "code"}` → `201` `{"token", "token_type": "Bearer", "expires_at", "scopes"}` |
 | `DELETE /auth/token` | `kpapy` | Sign out: revokes the current token (`204`) |
-| `POST /auth/token/refresh` | `kpapy` | New token with the same name and scopes; the old one is revoked (`201`) |
+| `POST /auth/token/refresh` | `kpapy` | New token with the same name, scopes and lifetime (never more than `tokenLifetime`); the old one is revoked (`201`). `401` when the session is older than `tokenMaxAge` |
 | `GET /me/tokens` | `kpapy` | Tokens of the user (needs the `tokens.manage` scope, see below) |
 | `DELETE /me/tokens/{id}` | `kpapy` | Revoke a token (needs the `tokens.manage` scope) |
 
 **The `tokens.manage` scope.** A token can list and revoke the tokens of its user only if its scopes are unrestricted (`*`) or include `Config\Kpapy::$tokensScope` (default `tokens.manage`) or its wildcard (`tokens.*`); any other token gets `403 forbidden`. Requests without a token (a custom authenticator without scopes, `Context::scopes() === null`) and `checkScopes = false` are not restricted. `Config\Kpapy::$tokensScopeRequired = false` restores the behaviour of 1.0 (any token of the user).
 
+**Events.** `kpapy.auth.refreshed` (`user`, `token_id`, `previous_token_id`) and `kpapy.auth.revoked` (`user`, `token_id`), besides those of the sign-in.
+
+**Accounts.** A blocked or deactivated user (`active = 0`) cannot use the API, with a token they already had either. Set `requireActiveUser = false` if your application does not use that column of Shield.
+
 ### App login (`Kpapy\Auth\LoginController`)
 
-1. **Credentials.** Checked with Shield's password hashes (no web session is started), throttled per IP (filter) and per account (`rateLimitLogin`). Wrong → `401 invalid-credentials` (generic); banned or inactive → `403`.
+1. **Credentials.** Checked with Shield's password hashes (no web session is started), throttled per IP (filter) and per account (`rateLimitLogin`). Wrong → `401 invalid-credentials` (generic); banned or inactive → `403`. `scopes` that are empty or not valid → `422`; without them the token has `defaultScopes`.
 2. **Second factor.** The first method of `twoFactorMethods` the user has active is used, and the response is:
 
 ```json
@@ -707,6 +711,8 @@ In both cases kpapy adds what is missing: `responses` (`200 OK`), the path param
 | `checkScopes` | `true` | Apply the token scopes |
 | `authenticator` | `shield` | `shield`, `hmac` or a class |
 | `tokenLifetime` | `2592000` (30 days) | Seconds; `0` = never |
+| `requireActiveUser` | `true` | Deactivated users cannot use the API |
+| `tokenMaxAge` | `0` | Maximum age of a session that is being renewed, in seconds (`0` = no limit; needs `php spark migrate -n Kpapy`) |
 | `defaultScopes` | `['*']` | Scopes of new tokens |
 | `tokensScopeRequired`, `tokensScope` | `true`, `tokens.manage` | `GET`/`DELETE me/tokens` only for unrestricted tokens or tokens with this scope (`false`: any token, as in 1.0) |
 | `trackTokenIps` | `false` | Store the last IP address of each token (`kpapy_token_usage`) and return it as `last_ip` |
@@ -714,10 +720,12 @@ In both cases kpapy adds what is missing: `responses` (`200 OK`), the path param
 | `twoFactorMethods` | `['totp', 'email', 'web']` | Order of preference |
 | `twoFactorProviders` | email, totp, web | Method → class |
 | `challengeLifetime`, `challengeAttempts` | `300`, `5` | Seconds and failed attempts |
+| `codeAttemptsPerUser`, `codeAttemptsWindow` | `10`, `900` | Wrong codes of a user, whatever the challenge, in those seconds; then `429` |
 | `profileUrl` | `''` | Web profile with the sign-in codes (sent to the app) |
 | `requireHttps` | `true` | In production |
 | `corsOrigins`, `corsHeaders`, `corsMaxAge` | `[]`, …, `3600` | CORS (`*` = any origin) |
 | `rateLimit`, `rateLimitPublic`, `rateLimitLogin` | `120`, `60`, `10` | Requests per minute (`0` = no limit) |
+| `rateLimitFailures` | `30` | Requests per minute and IP with a token that does not exist |
 | `uploadPath`, `uploadMaxSize` | `WRITEPATH/uploads/kpapy`, `2048` | Files |
 | `uploadAllowed`, `imageAllowed` | documents and images | Extensions |
 | `uploadHandler` | `Kpapy\Storage\LocalUploadHandler` | Class that stores, deletes and gives the URL of the files ([Files](#files)); per field: the `handler` option |

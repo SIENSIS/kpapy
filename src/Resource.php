@@ -376,11 +376,12 @@ class Resource
     protected function can(string $operation, ?array $row = null): bool
     {
         if (in_array($operation, ['trash', 'restore', 'purge'], true)) {
-            if (! $this->softDeletes && $operation !== 'purge') {
-                return false;
+            if (! $this->softDeletes) {
+                // Sense paperera, esborrar definitivament és esborrar: mateix permís i mateix abast
+                return $operation === 'purge' && ($this->permissions['purge'] ?? null) !== false && $this->can('delete', $row);
             }
 
-            if ($operation !== 'trash' && $this->softDeletes && ! $this->can('trash', $row)) {
+            if ($operation !== 'trash' && ! $this->can('trash', $row)) {
                 return false;
             }
         }

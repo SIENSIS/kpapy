@@ -5,6 +5,45 @@ Documentation is in English and Catalan: [README_EN.md](README_EN.md) · [README
 
 ## [Unreleased]
 
+Fixes of the security review of 2026-12-25 (ISO/IEC 27001 and ISO/IEC 5055). **Read "Changed" before updating.**
+
+### Security
+
+- **Deactivated users** (`active = 0` in Shield) can no longer use the API nor renew a token they had. `Config\Kpapy::$requireActiveUser = false` restores the previous behaviour.
+- **Invalid scopes never give every scope**: `POST auth/token` answers `422` when `scopes` is empty or has one that is not valid, and renewing a token without scopes gives another without them. A token whose scopes are missing can do nothing.
+- **Wrong second-factor codes count per user**, whatever the challenge and the address (`$codeAttemptsPerUser` = 10 in `$codeAttemptsWindow` = 900 seconds, then `429`); a right password does not clear them. Attempts are reserved before the code is checked, and only one request can use a code.
+- **Requests with tokens that do not exist are limited** per IP (`$rateLimitFailures` = 30 a minute); tokens that exist are not affected.
+- `purge` in a bulk action, without soft deletes, needs the permission and the scope of `delete`: `unsetDelete()` did not close it.
+- A bulk action without `permission` needs the scope `resource.<key>` in a token with limited scopes; `resource.list` was enough.
+- `?include=` only takes relations whose field is returned, and `?fields=` in a list, without the `show` permission, only the fields of the list.
+- Cursors are encrypted (they had the real id with `cursorPagination('id')` and masked ids) and ETags are keyed.
+- The encryption key of CodeIgniter, when it is used instead of `$maskKey`, must have at least 16 bytes.
+
+### Fixed
+
+- **A `DELETE` stopped by a foreign key answered `204`**, ran the `after` hooks and deleted the uploaded files, although the record was still there. Now it is `409 conflict` and nothing changes; in a bulk action that record is in `skipped` and the others are done.
+- After a transaction that failed, the following ones of the same request were undone in silence.
+- A write that left `where()` was saved and answered `404`. Now it is undone and answers `403`. `where('table.field', …)` of the own table is enforced as `field`.
+- `%` and `_` are literal in `?q=` and `[like]`, as the documentation said. Filters of multiselect fields with accents or `/`, and with CSV storage on MySQL.
+- `?page=` too large and malformed cursors are `400`, not `500`; also a nested list in a multiselect field.
+- If the second of two files cannot be stored, the first one is deleted.
+
+### Added
+
+- `$tokenMaxAge`: maximum age of a session that is being renewed (off by default; table `kpapy_token_sessions`, `php spark migrate -n Kpapy`).
+- Events `kpapy.auth.refreshed` and `kpapy.auth.revoked`. In development, a warning in the log when a resource lets the client write every column.
+- `SECURITY.md`, `LICENSE`, static analysis (`phpstan.neon.dist`, level 5) and checks in GitHub Actions, started by hand.
+
+### Changed
+
+- Requires **PHP 8.2** and **CodeIgniter 4.7.7**, the first version without known vulnerabilities, and declares the PHP extensions it uses.
+- A renewed token keeps the lifetime of the old one, never more than `$tokenLifetime`; a token of one hour became one of 30 days.
+- Cursors given before updating are not valid (`400`): the client starts from the first page.
+- Bulk `delete`, `restore` and `purge` load the records with one query for each 500.
+- `Challenges::complete()` returns whether the challenge was still open; own controllers can call `attempt()` before checking a code.
+
+## [1.2.0] - 2026-11-09
+
 ### Added
 
 - **`where(Closure)`**: `fn (BaseBuilder $builder, Resource $api)` adds conditions of your own (`OR`, subqueries) to every

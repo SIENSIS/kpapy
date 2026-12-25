@@ -41,6 +41,7 @@ class TokenService
      *
      * Opcions: 'kind' (string, màxim 255 caràcters) marca el token (p. ex. 'personal' o 'app');
      * es desa a la columna secret2 de auth_identities i es pot filtrar amb list($user, $kind).
+     * 'exactScopes' (bool): una llista buida d'abasts és "cap", no els abasts per defecte.
      *
      * @param list<string>         $scopes
      * @param array<string, mixed> $options
@@ -49,7 +50,7 @@ class TokenService
      */
     public function create(object $user, string $name, array $scopes = [], ?int $lifetime = null, array $options = []): array
     {
-        $scopes   = $scopes === [] ? $this->config->defaultScopes : self::cleanScopes($scopes);
+        $scopes   = $scopes === [] && ! ($options['exactScopes'] ?? false) ? $this->config->defaultScopes : self::cleanScopes($scopes);
         $lifetime ??= $this->config->tokenLifetime;
         $expires  = $lifetime > 0 ? Time::now()->addSeconds($lifetime) : null;
         $token    = $user->generateAccessToken(mb_substr(trim($name) === '' ? 'API' : trim($name), 0, 64), $scopes, $expires);
@@ -68,6 +69,52 @@ class TokenService
             'expires_at' => $expires?->format(DATE_ATOM),
             'kind'       => $kind,
         ];
+    }
+
+    /**
+     * Substitueix un token per un de nou amb el mateix nom, abasts, marca i durada (mai més que
+     * Config\Kpapy::$tokenLifetime) i revoca l'antic. Null si la sessió ja té l'edat màxima
+     * (Config\Kpapy::$tokenMaxAge) o si una altra petició ja l'ha renovat.
+     *
+     * @return array{token: string, id: int, name: string, scopes: list<string>, expires_at: string|null, kind: string|null}|null
+     */
+    public function renew(object $user, object $token): ?array
+    {
+        $lifetime = $this->config->tokenLifetime;
+
+        if (isset($token->expires, $token->created_at)) {
+            $original = $token->expires->getTimestamp() - $token->created_at->getTimestamp();
+            $lifetime = $lifetime > 0 ? min($lifetime, max(1, $original)) : max(1, $original);
+        }
+
+        $signedIn = null;
+
+        if ($this->config->tokenMaxAge > 0) {
+            $signedIn = (new TokenSessions())->startedAt((int) $token->id) ?? $token->created_at->getTimestamp();
+            $left     = $signedIn + $this->config->tokenMaxAge - time();
+
+            if ($left <= 0) {
+                return null;
+            }
+
+            $lifetime = $lifetime > 0 ? min($lifetime, $left) : $left;
+        }
+
+        // Qui esborra l'antic obté el nou: dues renovacions simultànies no donen dos tokens
+        $identities = model(UserIdentityModel::class);
+        $identities->builder()->where('id', (int) $token->id)->delete();
+
+        if ($identities->db->affectedRows() !== 1) {
+            return null;
+        }
+
+        $new = $this->create($user, (string) $token->name, array_values((array) ($token->scopes ?? [])), $lifetime, ['kind' => self::kindOf($token), 'exactScopes' => true]);
+
+        if ($signedIn !== null) {
+            (new TokenSessions())->move((int) $token->id, $new['id'], $signedIn);
+        }
+
+        return $new;
     }
 
     /**
@@ -99,7 +146,7 @@ class TokenService
                 'name'         => (string) $token->name,
                 'scopes'       => array_values((array) $token->scopes),
                 'last_used_at' => $token->last_used_at?->format(DATE_ATOM),
-                'expires_at'   => isset($token->expires) && $token->expires !== null ? $token->expires->format(DATE_ATOM) : null,
+                'expires_at'   => isset($token->expires) ? $token->expires->format(DATE_ATOM) : null,
                 'created_at'   => $token->created_at?->format(DATE_ATOM),
                 'current'      => $current !== null && (int) $current->id === (int) $token->id,
                 'kind'         => self::kindOf($token),
@@ -123,6 +170,8 @@ class TokenService
         if ($this->config->trackTokenIps) {
             (new TokenUsage())->forget($id);
         }
+
+        Events::fire('kpapy.auth.revoked', ['user' => $user, 'token_id' => $id]);
 
         return true;
     }

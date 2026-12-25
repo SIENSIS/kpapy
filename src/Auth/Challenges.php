@@ -88,28 +88,81 @@ class Challenges
     }
 
     /**
+     * Reserva un intent abans de comprovar el codi: amb peticions simultànies, cap no se salta el
+     * límit. Fals si el repte ja no admet intents.
+     */
+    public function attempt(string $id): bool
+    {
+        $db = db_connect();
+        $db->table(self::TABLE)->where('id', $id)->where('status', 'pending')->where('attempts <', $this->config->challengeAttempts)
+            ->set('attempts', 'attempts + 1', false)->update();
+
+        return $db->affectedRows() === 1;
+    }
+
+    /**
+     * Tanca el repte si no li queden intents. Retorna si encara és vàlid.
+     */
+    public function closeIfExhausted(string $id): bool
+    {
+        $db = db_connect();
+        $db->table(self::TABLE)->where('id', $id)->where('status', 'pending')->where('attempts >=', $this->config->challengeAttempts)
+            ->update(['status' => 'denied', 'code_secret' => null]);
+
+        return $db->table(self::TABLE)->where('id', $id)->where('status', 'pending')->countAllResults() > 0;
+    }
+
+    /**
      * Compta un intent fallit; amb massa intents, el repte queda denegat. Retorna si encara és vàlid.
+     * (Per a controladors propis que no criden attempt() abans de comprovar el codi.)
      */
     public function fail(string $id): bool
     {
-        $db  = db_connect();
-        $row = $db->table(self::TABLE)->where('id', $id)->get()->getRowArray();
-
-        if ($row === null) {
-            return false;
-        }
-
-        $attempts = (int) $row['attempts'] + 1;
-        $status   = $attempts >= $this->config->challengeAttempts ? 'denied' : 'pending';
-
-        $db->table(self::TABLE)->where('id', $id)->update(['attempts' => $attempts, 'status' => $status]);
-
-        return $status === 'pending';
+        return $this->attempt($id) && $this->closeIfExhausted($id);
     }
 
-    public function complete(string $id): void
+    /**
+     * Tanca el repte amb el codi correcte. Fals si una altra petició ja l'ha fet servir.
+     */
+    public function complete(string $id): bool
     {
-        db_connect()->table(self::TABLE)->where('id', $id)->update(['status' => 'verified', 'code_secret' => null]);
+        $db = db_connect();
+        $db->table(self::TABLE)->where('id', $id)->where('status', 'pending')->update(['status' => 'verified', 'code_secret' => null]);
+
+        return $db->affectedRows() === 1;
+    }
+
+    /**
+     * Segons que ha d'esperar un usuari que ha escrit massa codis incorrectes, siguin del repte que
+     * siguin i vinguin d'on vinguin (Config\Kpapy::$codeAttemptsPerUser cada $codeAttemptsWindow
+     * segons). Una contrasenya correcta no els esborra. 0 = cap.
+     */
+    public function blockedFor(int|string $userId): int
+    {
+        $limit  = $this->config->codeAttemptsPerUser;
+        $window = $this->config->codeAttemptsWindow;
+
+        if ($limit <= 0) {
+            return 0;
+        }
+
+        $rows = db_connect()->table(self::TABLE)->select('attempts, status, created_at')
+            ->where('user_id', (int) $userId)->where('attempts >', 0)
+            ->where('created_at >=', date('Y-m-d H:i:s', time() - $window))
+            ->orderBy('created_at', 'desc')->get()->getResultArray();
+
+        $failed = 0;
+
+        foreach ($rows as $row) {
+            // El darrer intent d'un repte acabat és el bo
+            $failed += (int) $row['attempts'] - ($row['status'] === 'verified' ? 1 : 0);
+
+            if ($failed >= $limit) {
+                return max(1, strtotime((string) $row['created_at']) + $window - time());
+            }
+        }
+
+        return 0;
     }
 
     /**

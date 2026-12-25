@@ -132,6 +132,19 @@ class Kpapy extends BaseConfig
     public int $tokenLifetime = 2592000;
 
     /**
+     * Edat màxima, en segons, d'una sessió que es va renovant (POST auth/token/refresh): passada,
+     * cal tornar a iniciar la sessió. 0 = sense límit. Necessita la taula kpapy_token_sessions
+     * (php spark migrate -n Kpapy).
+     */
+    public int $tokenMaxAge = 0;
+
+    /**
+     * Els comptes desactivats (active = 0 a la taula users de Shield) no poden fer servir l'API,
+     * tampoc amb un token que ja tenien. false: aplicacions que no fan servir aquesta columna.
+     */
+    public bool $requireActiveUser = true;
+
+    /**
      * Desa la darrera adreça IP de cada token a la taula kpapy_token_usage (php spark migrate -n Kpapy)
      * i la mostra a GET me/tokens ('last_ip'). L'esdeveniment kpapy.token.used es dispara sempre.
      */
@@ -194,6 +207,13 @@ class Kpapy extends BaseConfig
     public int $challengeAttempts = 5;
 
     /**
+     * Codis incorrectes que un usuari pot escriure en total, siguin del repte que siguin, durant
+     * $codeAttemptsWindow segons; després, 429. 0 = sense límit.
+     */
+    public int $codeAttemptsPerUser = 10;
+    public int $codeAttemptsWindow  = 900;
+
+    /**
      * URL del perfil web on l'usuari veu els codis d'inici de sessió pendents (mètode 'web').
      */
     public string $profileUrl = '';
@@ -228,6 +248,11 @@ class Kpapy extends BaseConfig
     public int $rateLimit       = 120;
     public int $rateLimitPublic = 60;
     public int $rateLimitLogin  = 10;
+
+    /**
+     * Peticions per minut amb un token que no existeix, per IP. 0 = sense límit.
+     */
+    public int $rateLimitFailures = 30;
 
     // ------------------------------------------------------------------
     // Fitxers

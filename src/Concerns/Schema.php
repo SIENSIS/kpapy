@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Kpapy\Concerns;
 
 use Closure;
+use CodeIgniter\Model;
 use RuntimeException;
 
 /**
@@ -434,31 +435,7 @@ trait Schema
         }
 
         if ($this->model !== null) {
-            $model = $this->model;
-
-            $this->table ??= $model->table;
-            $this->primaryKey ??= $model->primaryKey;
-            $this->db ??= $model->db;
-            $this->softDeletes  = (bool) $model->useSoftDeletes;
-            $this->deletedField = $model->deletedField ?: 'deleted_at';
-
-            if ($model->useTimestamps) {
-                $this->createdField = $model->createdField ?: null;
-                $this->updatedField = $model->updatedField ?: null;
-            }
-
-            $this->writeFields ??= $model->allowedFields !== [] ? array_values($model->allowedFields) : null;
-
-            foreach ($model->getValidationRules() as $field => $rules) {
-                if (! isset($this->rules[$field])) {
-                    $rules = is_array($rules) && isset($rules['rules']) ? $rules['rules'] : $rules;
-                    $this->rules[$field] = is_array($rules) ? array_values($rules) : explode('|', (string) $rules);
-                }
-            }
-
-            foreach ($model->getValidationMessages() as $field => $messages) {
-                $this->ruleMessages[$field] ??= (array) $messages;
-            }
+            $this->bootModel($this->model);
         }
 
         $this->db ??= db_connect();
@@ -499,6 +476,36 @@ trait Schema
         }
 
         $this->booted = true;
+    }
+
+    /**
+     * Taula, dates, paperera, camps i validació del model.
+     */
+    private function bootModel(Model $model): void
+    {
+        $this->table ??= $model->table;
+        $this->primaryKey ??= $model->primaryKey;
+        $this->db ??= $model->db;
+        $this->softDeletes  = (bool) $model->useSoftDeletes;
+        $this->deletedField = $model->deletedField ?: 'deleted_at';
+
+        if ($model->useTimestamps) {
+            $this->createdField = $model->createdField ?: null;
+            $this->updatedField = $model->updatedField ?: null;
+        }
+
+        $this->writeFields ??= $model->allowedFields !== [] ? array_values($model->allowedFields) : null;
+
+        foreach ($model->getValidationRules() as $field => $rules) {
+            if (! isset($this->rules[$field])) {
+                $rules = is_array($rules) && isset($rules['rules']) ? $rules['rules'] : $rules;
+                $this->rules[$field] = is_array($rules) ? array_values($rules) : explode('|', (string) $rules);
+            }
+        }
+
+        foreach ($model->getValidationMessages() as $field => $messages) {
+            $this->ruleMessages[$field] ??= (array) $messages;
+        }
     }
 
     /**

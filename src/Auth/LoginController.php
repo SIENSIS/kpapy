@@ -44,7 +44,7 @@ class LoginController extends Controller
             $email    = is_string($body['email'] ?? null) ? trim($body['email']) : '';
             $password = is_string($body['password'] ?? null) ? $body['password'] : '';
             $device   = is_string($body['device_name'] ?? null) && trim($body['device_name']) !== '' ? trim($body['device_name']) : 'App';
-            $scopes   = is_array($body['scopes'] ?? null) ? TokenService::cleanScopes($body['scopes']) : [];
+            $scopes   = $this->requestedScopes($body['scopes'] ?? null);
 
             if ($email === '' || $password === '') {
                 throw ApiException::validation(array_filter(['email' => $email === '' ? ['required'] : null, 'password' => $password === '' ? ['required'] : null]));
@@ -57,13 +57,14 @@ class LoginController extends Controller
 
             $user = $this->checkCredentials($email, $password);
 
-            if ((method_exists($user, 'isBanned') && $user->isBanned()) || (isset($user->active) && ! $user->active)) {
+            if (! Accounts::canUseApi($user)) {
                 throw ApiException::forbidden(lang('Kpapy.auth.bannedUser'));
             }
 
             [$method, $provider] = $this->providerFor($user);
 
             $challenges = new Challenges($this->kpapy);
+            $this->refuseTooManyCodes($challenges, $user->id);
             $challenge  = $challenges->create($user->id, $method, $device, $this->request->getIPAddress(), $scopes);
             $message    = $provider->start($user, $challenge, $challenges);
 
@@ -99,20 +100,26 @@ class LoginController extends Controller
 
             $user = auth()->getProvider()->findById($challenge['user_id']);
 
-            if ($user === null || (method_exists($user, 'isBanned') && $user->isBanned())) {
+            if ($user === null || ! Accounts::canUseApi($user)) {
                 throw new ApiException(422, 'invalid-code', lang('Kpapy.auth.invalidCode'));
             }
 
+            $this->refuseTooManyCodes($challenges, $challenge['user_id']);
+
             $provider = $this->provider($challenge['method']);
 
-            if (! $provider->verify($user, $challenge, $code, $challenges)) {
-                $pending = $challenges->fail($challenge['id']);
+            // L'intent es compta abans de mirar el codi: les peticions simultànies també en gasten
+            if (! $challenges->attempt($challenge['id']) || ! $provider->verify($user, $challenge, $code, $challenges)) {
+                $pending = $challenges->closeIfExhausted($challenge['id']);
                 Events::fire('kpapy.auth.failed', ['user' => $user, 'method' => $challenge['method']]);
 
                 throw new ApiException(422, 'invalid-code', lang($pending ? 'Kpapy.auth.invalidCode' : 'Kpapy.auth.tooManyAttempts'));
             }
 
-            $challenges->complete($challenge['id']);
+            // Dues peticions amb el mateix codi: només una obté el token
+            if (! $challenges->complete($challenge['id'])) {
+                throw new ApiException(422, 'invalid-code', lang('Kpapy.auth.invalidCode'));
+            }
 
             $scopes = json_decode((string) $challenge['scopes'], true) ?: [];
             $token  = (new TokenService($this->kpapy))->create($user, $challenge['device'], $scopes);
@@ -148,9 +155,9 @@ class LoginController extends Controller
         return $this->handle(function (): ResponseInterface {
             $user  = Context::user() ?? throw ApiException::unauthorized();
             $token = Context::token() ?? throw ApiException::unauthorized();
-            $new   = (new TokenService($this->kpapy))->create($user, (string) $token->name, array_values((array) $token->scopes), null, ['kind' => TokenService::kindOf($token)]);
+            $new   = (new TokenService($this->kpapy))->renew($user, $token) ?? throw ApiException::unauthorized(lang('Kpapy.auth.signInAgain'));
 
-            $user->revokeAccessTokenBySecret($token->secret);
+            Events::fire('kpapy.auth.refreshed', ['user' => $user, 'token_id' => $new['id'], 'previous_token_id' => (int) $token->id]);
 
             return $this->responder->item([
                 'token'      => $new['token'],
@@ -159,6 +166,36 @@ class LoginController extends Controller
                 'scopes'     => $new['scopes'],
             ], [], [], 201);
         });
+    }
+
+    /**
+     * Abasts que demana l'app: [] si no en demana cap (els de Config\Kpapy::$defaultScopes). Una
+     * llista buida o amb algun abast mal escrit és un error, mai "tots els abasts".
+     *
+     * @return list<string>
+     */
+    protected function requestedScopes(mixed $scopes): array
+    {
+        if ($scopes === null) {
+            return [];
+        }
+
+        $clean = is_array($scopes) ? TokenService::cleanScopes($scopes) : [];
+
+        if ($clean === [] || count($clean) !== count(array_unique($scopes, SORT_REGULAR))) {
+            throw ApiException::validation(['scopes' => [lang('Kpapy.auth.invalidScopes')]]);
+        }
+
+        return $clean;
+    }
+
+    protected function refuseTooManyCodes(Challenges $challenges, int|string $userId): void
+    {
+        $wait = $challenges->blockedFor($userId);
+
+        if ($wait > 0) {
+            throw ApiException::tooManyRequests($wait);
+        }
     }
 
     /**
@@ -172,7 +209,7 @@ class LoginController extends Controller
         // Mateix temps de resposta tant si l'usuari existeix com si no. La contrasenya fictícia
         // és hexadecimal: bcrypt rebutja el byte nul (ValueError) que random_bytes() pot generar.
         static $dummy = null;
-        $hash = $user?->password_hash ?? ($dummy ??= password_hash(bin2hex(random_bytes(16)), PASSWORD_DEFAULT));
+        $hash = $user->password_hash ?? ($dummy ??= password_hash(bin2hex(random_bytes(16)), PASSWORD_DEFAULT));
 
         if (! $passwords->verify($password, (string) $hash) || $user === null) {
             Events::fire('kpapy.auth.failed', ['email' => $email, 'method' => 'password']);

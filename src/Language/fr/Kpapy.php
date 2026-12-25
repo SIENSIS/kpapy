@@ -45,6 +45,8 @@ return [
     'translationRequired' => 'Une valeur est requise en « {0} ».',
     'bulkInvalid'         => 'Envoyez une « action » et une liste d\'« ids ».',
     'bulkUnknown'         => 'Action groupée inconnue : « {0} ».',
+    'outOfScope'          => 'L\'enregistrement ne ferait plus partie de ceux auxquels vous avez accès.',
+    'inUse'               => 'D\'autres enregistrements l\'utilisent : il ne peut pas être supprimé.',
 
     // Files
     'fileMissing'      => 'Envoyez un fichier.',
@@ -75,6 +77,8 @@ return [
         'pendingNone'        => 'Aucune connexion en attente.',
         'tokenCreated'       => 'Copiez le jeton maintenant : il ne sera plus affiché.',
         'tokensScope'        => 'Ce jeton ne peut pas gérer les jetons : il lui faut la portée « {0} ».',
+        'invalidScopes'      => 'Certaines portées ne sont pas valides. Écrivez-les comme "books.list", ou retirez "scopes".',
+        'signInAgain'        => 'La session est terminée. Reconnectez-vous.',
     ],
 
     // Errors of the developer (exceptions)
@@ -89,6 +93,7 @@ return [
         'maskFailed'        => 'Kpapy : l\'identifiant n\'a pas pu être masqué.',
         'opensslRequired'   => 'Kpapy : le masquage des identifiants nécessite l\'extension PHP openssl.',
         'maskKeyTooShort'   => 'Kpapy : $maskKey doit contenir au moins 32 caractères.',
+        'encryptionKeyTooShort' => 'Kpapy : la clé de chiffrement de CodeIgniter (Config\\Encryption::$key) doit contenir au moins 16 octets. Créez-en une avec "php spark key:generate" ou définissez $maskKey.',
         'cannotCreateDir'   => 'Kpapy : impossible de créer le répertoire « {0} ».',
         'invalidKeyFile'    => 'Kpapy : le fichier de clé « {0} » n\'est pas valide.',
         'invalidUploadHandler' => 'Kpapy : le gestionnaire de fichiers du champ « {0} » n\'implémente pas Kpapy\\Storage\\UploadHandler.',

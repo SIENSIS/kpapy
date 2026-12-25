@@ -9,6 +9,7 @@ use CodeIgniter\HTTP\ResponseInterface;
 use DateTimeImmutable;
 use DateTimeZone;
 use Kpapy\Http\ApiException;
+use Kpapy\Secret;
 use Throwable;
 
 /**
@@ -35,8 +36,8 @@ trait Reads
 
         $get     = $this->request->getGet();
         $trashed = $this->trashedMode($get['trashed'] ?? null);
-        // ?fields= pot demanar qualsevol camp del detall; sense, els del llistat
-        $fields  = ($get['fields'] ?? '') === '' ? $this->listOutputFields() : $this->requestedFields($this->outputFields(), $get['fields']);
+        // ?fields= pot demanar qualsevol camp del detall (si es pot veure); sense, els del llistat
+        $fields  = ($get['fields'] ?? '') === '' ? $this->listOutputFields() : $this->requestedFields($this->can('show') ? $this->outputFields() : $this->listOutputFields(), $get['fields']);
         $include = $this->requestedIncludes($get['include'] ?? null);
 
         $builder = $this->selectBuilder($trashed);
@@ -53,7 +54,7 @@ trait Reads
             $links['self']       = $this->listLink([]);
             $links['next']       = $next === null ? null : $this->listLink(['cursor' => $next]);
         } else {
-            $page  = max(1, (int) ($get['page'] ?? 1));
+            $page  = $this->pageFrom($get['page'] ?? null, $perPage);
             $total = $this->withTotal ? $builder->countAllResults(false) : null;
 
             $this->applyOrder($builder, $get['sort'] ?? null);
@@ -211,6 +212,30 @@ trait Reads
             ->getRowArray();
     }
 
+    /**
+     * Registres de l'abast del recurs amb una sola consulta cada 500.
+     *
+     * @param list<string> $ids
+     *
+     * @return array<array-key, array<string, mixed>> id => registre
+     */
+    protected function findRecords(array $ids, string $trashed = 'none'): array
+    {
+        $found = [];
+
+        foreach (array_chunk(array_filter($ids, $this->isValidId(...)), 500) as $chunk) {
+            $rows = $this->baseBuilder($trashed)
+                ->select($this->table . '.*')
+                ->whereIn($this->table . '.' . $this->primaryKey, $chunk)
+                ->get()
+                ->getResultArray();
+
+            $found += array_column($rows, null, $this->primaryKey);
+        }
+
+        return $found;
+    }
+
     protected function column(string $field): string
     {
         return $this->isTranslated($field) ? 'kt.' . $field : $this->table . '.' . $field;
@@ -246,6 +271,20 @@ trait Reads
         }
 
         return min((int) $value, $this->config->maxPerPage);
+    }
+
+    /**
+     * Pàgina demanada. Un número que faria desbordar l'OFFSET és un paràmetre no vàlid.
+     */
+    protected function pageFrom(mixed $value, int $perPage): int
+    {
+        $page = is_scalar($value) ? max(1, (int) $value) : 1;
+
+        if ($page > intdiv(PHP_INT_MAX, $perPage)) {
+            throw ApiException::badRequest(lang('Kpapy.invalidParameter', ['page']));
+        }
+
+        return $page;
     }
 
     // ------------------------------------------------------------------
@@ -299,10 +338,7 @@ trait Reads
 
         if ($type === 'multiselect') {
             foreach ($this->listValue($value) as $item) {
-                $item = (string) $this->filterValue($field, $item);
-                ($this->typeOptions($field)['storage'] ?? 'json') === 'csv'
-                    ? $builder->where("(',' || " . $this->db->protectIdentifiers($column) . " || ',') LIKE " . $this->db->escape('%,' . $this->db->escapeLikeString($item) . ',%'), null, false)
-                    : $builder->like($column, json_encode($item), 'both', null, false);
+                $this->whereSelected($builder, $column, (string) $this->filterValue($field, $item), ($this->typeOptions($field)['storage'] ?? 'json') === 'csv');
             }
 
             return;
@@ -341,7 +377,7 @@ trait Reads
                 break;
 
             case 'like':
-                $builder->like($column, (string) $this->scalar($field, $value), 'both', true);
+                $builder->like($column, $this->escapeLike($this->scalar($field, $value)), 'both', true);
                 break;
 
             case 'null':
@@ -355,6 +391,37 @@ trait Reads
             default:
                 throw ApiException::badRequest(lang('Kpapy.invalidOperator', [$operator]));
         }
+    }
+
+    /**
+     * Valor triat d'un camp multiselect. En CSV, les quatre posicions possibles: "||" és un OR a MySQL.
+     */
+    protected function whereSelected(BaseBuilder $builder, string $column, string $item, bool $csv): void
+    {
+        if (! $csv) {
+            $builder->like($column, $this->escapeLike((string) json_encode($item, JSON_UNESCAPED_UNICODE)), 'both', true);
+
+            return;
+        }
+
+        $escaped = $this->escapeLike($item);
+
+        $builder->groupStart()
+            ->where($column, $item)
+            ->orLike($column, $escaped . ',', 'after', true)
+            ->orLike($column, ',' . $escaped, 'before', true)
+            ->orLike($column, ',' . $escaped . ',', 'both', true)
+            ->groupEnd();
+    }
+
+    /**
+     * Els comodins de LIKE (% i _) es busquen tal com s'escriuen.
+     */
+    protected function escapeLike(string $value): string
+    {
+        $char = $this->db->likeEscapeChar;
+
+        return str_replace([$char, '%', '_'], [$char . $char, $char . '%', $char . '_'], $value);
     }
 
     /**
@@ -435,7 +502,7 @@ trait Reads
         $builder->groupStart();
 
         foreach ($fields as $field) {
-            $builder->orLike($this->column($field), trim($query), 'both', true);
+            $builder->orLike($this->column($field), $this->escapeLike(trim($query)), 'both', true);
         }
 
         $builder->groupEnd();
@@ -485,9 +552,10 @@ trait Reads
         $sign   = $direction === 'desc' ? '<' : '>';
 
         if (is_string($cursor) && $cursor !== '') {
-            $decoded = json_decode((string) base64_decode(strtr($cursor, '-_', '+/'), true), true);
+            $decoded = Secret::open($this->config, 'api-cursor', $cursor);
+            $decoded = $decoded === null ? null : json_decode($decoded, true);
 
-            if (! is_array($decoded) || count($decoded) !== 2) {
+            if (! is_array($decoded) || ! array_is_list($decoded) || count($decoded) !== 2 || (! is_scalar($decoded[0]) && $decoded[0] !== null)) {
                 throw ApiException::badRequest(lang('Kpapy.invalidParameter', ['cursor']));
             }
 
@@ -514,7 +582,8 @@ trait Reads
         if (count($rows) > $perPage) {
             $rows = array_slice($rows, 0, $perPage);
             $last = $rows[$perPage - 1];
-            $next = rtrim(strtr(base64_encode((string) json_encode([$last[$field] ?? null, $this->encodeId((string) $last[$this->primaryKey])])), '+/', '-_'), '=');
+            // Xifrat: el valor pot ser l'identificador real o un camp que no surt a la resposta
+            $next = Secret::seal($this->config, 'api-cursor', (string) json_encode([$last[$field] ?? null, $this->encodeId((string) $last[$this->primaryKey])], JSON_THROW_ON_ERROR));
         }
 
         return [$rows, $next];
@@ -586,8 +655,11 @@ trait Reads
         $available = [...array_column($this->relations, 'as'), ...array_keys($this->relationsNN)];
         $includes  = array_values(array_filter(array_map('trim', explode(',', $param))));
 
+        $visible   = $this->outputFields();
+
         foreach ($includes as $include) {
-            if (! in_array($include, $available, true) || in_array($this->relationFieldFor($include), $this->hidden, true)) {
+            // Una relació només es pot incloure si el seu camp surt a la resposta
+            if (! in_array($include, $available, true) || ! in_array($this->relationFieldFor($include), $visible, true)) {
                 throw ApiException::badRequest(lang('Kpapy.invalidInclude', [$include]));
             }
         }
@@ -957,7 +1029,8 @@ trait Reads
      */
     protected function etagFor(array $row): string
     {
-        return '"' . md5((string) json_encode($row)) . '"';
+        // Amb clau: un resum simple de tota la fila permetria comprovar valors dels camps amagats
+        return '"' . substr(hash_hmac('sha256', (string) json_encode($row, JSON_PARTIAL_OUTPUT_ON_ERROR), Secret::key($this->config, 'api-etag')), 0, 32) . '"';
     }
 
     /**

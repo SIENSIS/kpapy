@@ -28,6 +28,38 @@ final class Secret
         return hash_hmac('sha256', $label, self::source($config), true);
     }
 
+    /**
+     * Xifra i autentica un text perquè el client el retorni sense poder-lo llegir ni canviar
+     * (base64url). El mateix text dona sempre el mateix resultat: així els ETag no canvien.
+     */
+    public static function seal(KpapyConfig $config, string $purpose, string $text): string
+    {
+        $iv     = substr(hash_hmac('sha256', $text, self::key($config, $purpose . '-iv'), true), 0, 12);
+        $cipher = openssl_encrypt($text, 'aes-256-gcm', self::key($config, $purpose), OPENSSL_RAW_DATA, $iv, $tag);
+
+        if ($cipher === false) {
+            throw new RuntimeException(lang('Kpapy.exceptions.maskFailed'));
+        }
+
+        return rtrim(strtr(base64_encode($iv . $tag . $cipher), '+/', '-_'), '=');
+    }
+
+    /**
+     * Text de seal(), o null si no és vàlid.
+     */
+    public static function open(KpapyConfig $config, string $purpose, string $sealed): ?string
+    {
+        $raw = base64_decode(strtr($sealed, '-_', '+/'), true);
+
+        if ($raw === false || strlen($raw) < 29) {
+            return null;
+        }
+
+        $text = openssl_decrypt(substr($raw, 28), 'aes-256-gcm', self::key($config, $purpose), OPENSSL_RAW_DATA, substr($raw, 0, 12), substr($raw, 12, 16));
+
+        return $text === false ? null : $text;
+    }
+
     private static function source(KpapyConfig $config): string
     {
         $key = $config->maskKey;
@@ -43,6 +75,11 @@ final class Secret
         $encryption = config('Encryption');
 
         if ($encryption !== null && is_string($encryption->key) && $encryption->key !== '') {
+            // Una clau curta permetria trobar-la a partir d'un codi: el mateix mínim que $maskKey, en bytes
+            if (strlen($encryption->key) < 16) {
+                throw new RuntimeException(lang('Kpapy.exceptions.encryptionKeyTooShort'));
+            }
+
             return $encryption->key;
         }
 

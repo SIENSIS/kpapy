@@ -95,7 +95,7 @@ class Api extends Controller
             ->setTable('kpapy_demo_loans')
             ->setResource('library-loans')
             ->describe('My loans', 'Loans of the signed-in user. Other users\' loans are never visible.')
-            ->where('user_id', Context::user()?->id ?? 0)
+            ->where('user_id', Context::user()->id ?? 0)
             ->fields(['id', 'book_id', 'loaned_at', 'due_at', 'returned_at'])
             ->setRelation('book_id', 'kpapy_demo_books', ['title'], ['as' => 'book'])
             ->filters(['book_id', 'returned_at'])

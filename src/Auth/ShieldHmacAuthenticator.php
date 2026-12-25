@@ -17,6 +17,14 @@ class ShieldHmacAuthenticator extends ShieldTokenAuthenticator
         return method_exists($user, 'currentHmacToken') ? $user->currentHmacToken() : null;
     }
 
+    protected function exists(array $credentials): bool
+    {
+        // "HMAC-SHA256 <clau>:<signatura>"
+        $key = explode(':', trim((string) preg_replace('/^HMAC-SHA256\s+/i', '', $credentials['token'])))[0];
+
+        return $this->identityExists('hmac_sha256', $key);
+    }
+
     protected function credentials(string $header): array
     {
         return ['token' => $header, 'body' => (string) service('request')->getBody()];

@@ -2,7 +2,7 @@
 
 **English** · [Català](README_CA.md)
 
-Automatic REST API generator for **CodeIgniter 4** (4.4 or later, PHP 8.1+).
+Automatic REST API generator for **CodeIgniter 4** (4.7.7 or later, PHP 8.2+).
 
 
 You describe a resource (a table or a model, its fields, relations, filters and permissions) in a controller method, and kpapy serves a secure, documented JSON API for it. All you need is a route and a method.
@@ -49,7 +49,7 @@ composer require siensis/kpapy
 
 Composer adds the constraint `^1.0` to your `composer.json`; `composer update siensis/kpapy` brings the new 1.x versions (no breaking changes within a major version, see [CHANGELOG.md](CHANGELOG.md)).
 
-Requirements: PHP 8.1+, CodeIgniter 4.4+. Optional:
+Requirements: PHP 8.2+, CodeIgniter 4.7.7+. Optional:
 
 - [`codeigniter4/shield`](https://shield.codeigniter.com/): token authentication, scopes and the app login. Without Shield you can still use public resources or write your own `Authenticator`.
 
@@ -187,11 +187,12 @@ Error titles, validation and authentication messages are in **Catalan, Spanish, 
 
 - API routes never use cookies or sessions: authentication is a Shield access token (or an HMAC token) in the `Authorization` header, so CSRF does not apply. Exclude them from the `csrf` filter, and never mix the API with session-authenticated routes.
 - Permissions are checked on the server for every operation, record and custom operation; the token's scopes can only **restrict** what the user can do.
-- `where()` limits every operation: a record outside it is `404`, never revealed. Equality conditions are also **enforced on write**.
+- `where()` limits every operation: a record outside it is `404`, never revealed. Equality conditions are also **enforced on write**, and a write that would leave the scope is undone (`403`).
 - Only the fields allowed for writing are read from the request body (mass-assignment protection); with `strictInput` the rest is rejected.
 - Sensitive fields (`password`, `token`, `secret`…) are never returned unless listed explicitly; passwords are stored hashed.
 - Masked ids are encrypted and signed; a forged or altered code is `404`.
 - Private files are only served through signed URLs that expire.
-- The app login is throttled per IP and per account, uses generic messages, single-use challenges with a limited number of attempts, and always a second factor.
+- The app login is throttled per IP and per account, uses generic messages, single-use challenges with a limited number of attempts, and always a second factor. Wrong codes also count per user, whatever the challenge, and unknown tokens per IP.
+- Blocked and deactivated users lose the API at once, with the tokens they had too.
 - Personal tokens are only created from the web profile (`TokenService`), never through the API: a leaked token cannot create others.
 - In production, requests that are not HTTPS are refused (`requireHttps`), and errors never include internal details.

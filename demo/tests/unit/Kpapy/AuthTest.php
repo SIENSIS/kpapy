@@ -36,7 +36,10 @@ final class AuthTest extends CIUnitTestCase
     {
         parent::setUp();
         Context::reset();
-        service('throttler')->remove('kpapy-ip' . md5('0.0.0.0') . '-login');
+
+        foreach (['kpapy-ip' . md5('0.0.0.0') . '-login', 'kpapy-login-' . md5('ana@example.com'), 'kpapy-failed-' . md5('0.0.0.0')] as $limit) {
+            service('throttler')->remove($limit);
+        }
 
         $forge = \Config\Database::forge($this->DBGroup);
         $forge->dropTable('kp_notes', true);
@@ -58,9 +61,9 @@ final class AuthTest extends CIUnitTestCase
         $this->routes = $routes;
     }
 
-    private function login(string $password = 'Secret-123-pass', array $scopes = []): array
+    private function login(string $password = 'Secret-123-pass', mixed $scopes = null): array
     {
-        $response = $this->withBodyFormat('json')->post('api/v1/auth/token', ['email' => 'ana@example.com', 'password' => $password, 'device_name' => 'Phone', 'scopes' => $scopes]);
+        $response = $this->withBodyFormat('json')->post('api/v1/auth/token', ['email' => 'ana@example.com', 'password' => $password, 'device_name' => 'Phone'] + ($scopes === null ? [] : ['scopes' => $scopes]));
 
         return [$response->response()->getStatusCode(), json_decode($response->response()->getBody() ?: "{}", true)];
     }
@@ -278,6 +281,145 @@ final class AuthTest extends CIUnitTestCase
             $config->trackTokenIps = false;
             \CodeIgniter\Events\Events::removeAllListeners('kpapy.token.used');
         }
+    }
+
+    private function verify(string $challenge, string $code): int
+    {
+        return $this->withBodyFormat('json')->post('api/v1/auth/token/verify', ['challenge' => $challenge, 'code' => $code])->response()->getStatusCode();
+    }
+
+    private function statusWith(string $token, string $path = 'api/v1/notes', string $method = 'get'): int
+    {
+        return $this->withHeaders(['Authorization' => 'Bearer ' . $token])->{$method}($path)->response()->getStatusCode();
+    }
+
+    private function config(string $name, mixed $value): void
+    {
+        config('Kpapy')->{$name} = $value;
+    }
+
+    public function testADeactivatedAccountLosesTheApi(): void
+    {
+        $token = (new TokenService())->create($this->user, 'App')['token'];
+        [, $body] = $this->login();
+        $this->assertSame(200, $this->statusWith($token));
+
+        $this->db->table('users')->where('id', $this->user->id)->update(['active' => 0]);
+        $this->assertSame(401, $this->statusWith($token));
+        $this->assertSame(401, $this->statusWith($token, 'api/v1/auth/token/refresh', 'post'));
+        $this->assertSame(422, $this->verify($body['data']['challenge'], '000000'), 'nor finish a sign-in');
+        $this->assertSame(403, $this->login()[0]);
+
+        $this->config('requireActiveUser', false);
+        $this->assertSame(200, $this->statusWith($token));
+        $this->config('requireActiveUser', true);
+    }
+
+    public function testInvalidScopesNeverGiveEveryScope(): void
+    {
+        foreach ([[], ['notes:list'], ['notes.list', 'x y'], 'notes.list', [3], [['notes.list']]] as $scopes) {
+            [$status, $body] = $this->login('Secret-123-pass', $scopes);
+            $this->assertSame([422, 'validation'], [$status, $body['code']], json_encode($scopes));
+            service('throttler')->remove('kpapy-ip' . md5('0.0.0.0') . '-login');
+            service('throttler')->remove('kpapy-login-' . md5('ana@example.com'));
+        }
+
+        $this->assertSame(202, $this->login('Secret-123-pass', ['notes.list'])[0]);
+
+        // A token without scopes can do nothing, and neither can the one that renews it
+        $empty = $this->user->generateAccessToken('Empty', [])->raw_token;
+        $this->assertSame(403, $this->statusWith($empty));
+        $renewed = json_decode($this->withHeaders(['Authorization' => 'Bearer ' . $empty])->post('api/v1/auth/token/refresh')->response()->getBody(), true)['data'];
+        $this->assertSame([], $renewed['scopes']);
+        $this->assertSame(403, $this->statusWith($renewed['token']));
+    }
+
+    public function testWrongCodesCountForTheUserWhateverTheChallenge(): void
+    {
+        $this->config('codeAttemptsPerUser', 7);
+        $challenges = new Challenges(config('Kpapy'));
+        $ids        = [];
+
+        for ($i = 0; $i < 3; $i++) {
+            $ids[] = $challenges->create($this->user->id, 'web', 'Phone', '192.0.2.1', [])['id'];
+            $code  = $challenges->issueCode($ids[$i], true);
+        }
+
+        $answers = [];
+
+        foreach ([0, 0, 0, 0, 0, 0, 1, 1, 1] as $i) {
+            service('throttler')->remove('kpapy-ip' . md5('0.0.0.0') . '-login');
+            $answers[] = $this->verify($ids[$i], 'wrong');
+        }
+
+        $this->assertSame([422, 422, 422, 422, 422, 422, 422, 422, 429], $answers, 'five of the first challenge, which closes; two of the second');
+        $this->assertSame(429, $this->verify($ids[2], $code), 'not even the right one');
+        $this->assertSame(429, $this->login()[0], 'and the right password does not start again');
+        $this->config('codeAttemptsPerUser', 10);
+        $this->assertSame(201, $this->verify($ids[2], $code));
+        $this->assertSame(422, $this->verify($ids[2], $code));
+        $this->assertFalse($challenges->complete($ids[2]), 'only one request gets the token');
+    }
+
+    public function testAttemptsAreReservedBeforeTheCodeIsChecked(): void
+    {
+        $challenges = new Challenges(new KpapyConfig());
+        $id         = $challenges->create($this->user->id, 'web', 'Phone', '192.0.2.1', [])['id'];
+
+        $this->assertSame([true, true, true, true, true, false], array_map(static fn (): bool => $challenges->attempt($id), range(1, 6)));
+        $this->assertFalse($challenges->closeIfExhausted($id));
+        $this->assertNull($challenges->find($id));
+
+        $other = $challenges->create($this->user->id, 'web', 'Phone', '192.0.2.1', [])['id'];
+        $this->assertSame([true, true, true, true, false, false], array_map(static fn (): bool => $challenges->fail($other), range(1, 6)));
+    }
+
+    public function testUnknownTokensAreLimitedAndTheOthersAreNot(): void
+    {
+        $this->config('rateLimitFailures', 5);
+        service('throttler')->remove('kpapy-failed-' . md5('0.0.0.0'));
+        $token  = (new TokenService())->create($this->user, 'App')['token'];
+        $answer = array_map(fn (int $i): int => $this->statusWith('guess-' . $i), range(1, 8));
+
+        $this->assertSame([401, 401, 401, 401, 401, 429, 429, 429], $answer);
+        $this->assertSame(5, $this->db->table('auth_token_logins')->where('success', 0)->countAllResults());
+        $this->assertSame(200, $this->statusWith($token));
+        $this->config('rateLimitFailures', 30);
+    }
+
+    public function testRenewedTokensKeepTheirLifetimeAndHaveAMaximumAge(): void
+    {
+        $events = [];
+        \CodeIgniter\Events\Events::on('kpapy.auth.refreshed', static function (array $data) use (&$events): void {
+            $events[] = $data['previous_token_id'];
+        });
+        $refresh = fn (string $token): array => json_decode($this->withHeaders(['Authorization' => 'Bearer ' . $token])->post('api/v1/auth/token/refresh')->response()->getBody(), true);
+        $short   = (new TokenService())->create($this->user, 'Short', ['*'], 60);
+        $new     = $refresh($short['token'])['data'];
+        $this->assertEqualsWithDelta(time() + 60, strtotime($new['expires_at']), 3, 'not the 30 days of a new sign-in');
+        $this->assertSame([$short['id']], $events);
+
+        $this->config('tokenMaxAge', 3600);
+        $token = (new TokenService())->create($this->user, 'App');
+        $this->db->table('auth_identities')->where('id', $token['id'])->update(['created_at' => date('Y-m-d H:i:s', time() - 3500)]);
+        $second = $refresh($token['token'])['data'];
+        $this->assertEqualsWithDelta(time() + 100, strtotime($second['expires_at']), 3);
+        $id = $this->db->table('auth_identities')->select('id')->where('name', 'App')->get()->getRowArray()['id'];
+        $this->db->table('kpapy_token_sessions')->where('token_id', $id)->update(['signed_in_at' => date('Y-m-d H:i:s', time() - 3700)]);
+        $this->assertSame('unauthorized', $refresh($second['token'])['code'], 'the renewed one remembers when the session began');
+        $this->config('tokenMaxAge', 0);
+    }
+
+    public function testHmacTokensAlsoFollowTheAccount(): void
+    {
+        config('AuthToken')->hmacEncryptionKeys = ['k1' => ['key' => str_repeat('k', 32)]];
+        $token  = $this->user->generateHmacToken('Server', ['notes.list']);
+        $routes = service('routes');
+        Resource::routes($routes, 'api/v1/hmac-notes', static fn () => (new Resource())->setTable('kp_notes')->setResource('notes')->render(), ['filter' => 'kpapy:hmac']);
+        $header = ['Authorization' => 'HMAC-SHA256 ' . $token->secret . ':' . hash_hmac('sha256', '', $token->rawSecretKey ?? '')];
+        $this->withHeaders($header)->get('api/v1/hmac-notes')->assertStatus(200);
+        $this->db->table('users')->where('id', $this->user->id)->update(['active' => 0]);
+        $this->withHeaders($header)->get('api/v1/hmac-notes')->assertStatus(401);
     }
 }
 

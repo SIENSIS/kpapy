@@ -83,15 +83,15 @@ Grup o connexió de base de dades, i la clau primària quan no es pot detectar.
 
 ### `where(array|Closure|string $field, mixed $value = null): static`
 
-Limita **totes** les operacions: llistat, detall, escriptures, esborrat, operacions pròpies i accions massives. Un registre de fora és `404`. Les condicions d'igualtat també **s'imposen en escriure**: el client no pot enviar el camp i sempre es desa amb aquest valor.
+Limita **totes** les operacions: llistat, detall, escriptures, esborrat, operacions pròpies i accions massives. Un registre de fora és `404`. Les condicions d'igualtat també **s'imposen en escriure**: el client no pot enviar el camp i sempre es desa amb aquest valor (també com a `taula.camp`). Des de la 1.3 **no es desa res fora de l'abast**: si el registre n'hagués de sortir (operadors, closures, altres taules), l'escriptura es desfà i la resposta és `403`.
 
 ```php
 $api->where('user_id', auth()->id());          // registres propis
 $api->where(['status' => 'published']);
-$api->where('year >=', 2000);                  // només filtra (no s'imposa en escriure)
+$api->where('year >=', 2000);                  // una escriptura que en surti és 403
 ```
 
-*Des de 1.2.* Una **closure** `fn (BaseBuilder $builder, Resource $api)` afegeix condicions pròpies (`OR`, subconsultes, altres taules amb `whereIn()` i una subconsulta…) a totes les consultes del recurs, entre parèntesis perquè un `OR` no pugui ampliar l'abast. Els valors passen pel Query Builder (vinculats i escapats); no s'imposa res en escriure. Una closure que no afegeix cap condició s'ignora.
+*Des de 1.2.* Una **closure** `fn (BaseBuilder $builder, Resource $api)` afegeix condicions pròpies (`OR`, subconsultes, altres taules amb `whereIn()` i una subconsulta…) a totes les consultes del recurs, entre parèntesis perquè un `OR` no pugui ampliar l'abast. Els valors passen pel Query Builder (vinculats i escapats). Després d'escriure, el registre hi ha de continuar entrant (si no, `403`). Una closure que no afegeix cap condició s'ignora.
 
 ```php
 // Visibles per a l'usuari: públiques, o compartides amb un dels seus grups
@@ -227,13 +227,13 @@ $api->setTranslations('book_translations', 'book_id', 'locale', ['summary'], ['e
 | Paràmetre | Exemple | Notes |
 |---|---|---|
 | `page`, `per_page` | `?page=2&per_page=50` | `per_page` ≤ `maxPerPage` |
-| `cursor` | `?cursor=WyJ…` | Només amb `cursorPagination()`; el següent és a `meta.next_cursor` |
+| `cursor` | `?cursor=q8Zk…` | Només amb `cursorPagination()`; el següent és a `meta.next_cursor` |
 | `sort` | `?sort=-year,title` | `-` = descendent; només camps ordenables |
 | `q` | `?q=war` | Cerca a `searchFields()` (permís `search`) |
 | `filter[camp]` | `?filter[author_id]=aB7…` | Igualtat (permís `filters`) |
 | `filter[camp][op]` | `?filter[year][gte]=1970` | Operadors a continuació |
 | `fields` | `?fields=title,year` | Selecció de camps (qualsevol camp del detall) |
-| `include` | `?include=author,tags` | Només les relacions declarades |
+| `include` | `?include=author,tags` | Les relacions declarades que tenen el camp a la resposta |
 | `lang` | `?lang=ca`, `?lang=*` | Camps traduïts |
 | `trashed` | `?trashed=with`, `?trashed=only` | Amb paperera; permís `trash` |
 
@@ -257,7 +257,7 @@ Registres per pàgina d'aquest recurs (per defecte `Config\Kpapy::$perPage`).
 
 ### `cursorPagination(string $field, string $direction = 'desc'): static`
 
-Paginació per cursor en lloc de per pàgines, per a taules grans i desplaçament infinit: `meta.next_cursor` i `links.next` donen la pàgina següent (`null` al final). El cursor porta el valor del camp i l'id (emmascarat), de manera que el camp no cal que sigui únic.
+Paginació per cursor en lloc de per pàgines, per a taules grans i desplaçament infinit: `meta.next_cursor` i `links.next` donen la pàgina següent (`null` al final). El cursor porta el valor del camp i l'id (emmascarat), de manera que el camp no cal que sigui únic. Va xifrat: el client només el pot tornar a enviar (si el canvia, `400`).
 
 ### `withoutTotal(): static`
 
@@ -273,7 +273,7 @@ No compta els registres (taules molt grans): no surten `meta.total`, `meta.pages
 | show | `GET /r/{id}` | `200` (`304` amb `If-None-Match`) | `show` |
 | add | `POST /r` | `201` + `Location` | `add` |
 | edit | `PATCH /r/{id}` (parcial), `PUT /r/{id}` (completa) | `200` | `edit` (també amb el registre tal com quedaria) |
-| delete | `DELETE /r/{id}` | `204` | `delete` |
+| delete | `DELETE /r/{id}` | `204`; `409 conflict` si un altre registre el fa servir (clau forana) | `delete` |
 | restore | `POST /r/{id}/restore` | `200` | `restore` |
 | purge | `DELETE /r/{id}?purge=1` | `204` | `purge` |
 | operació pròpia | `POST /r/{id}/{clau}`, `POST /r/{clau}` (o `GET`) | `200`/`201`/`204` | el seu `permission` |
@@ -332,7 +332,7 @@ Atura l'operació (o un hook) amb un error per al client.
 {"data": {"processed": ["aB7…"], "skipped": [{"id": "x", "reason": "not-found"}], "message": "1 llibres actualitzats."}}
 ```
 
-`reason` és `not-found` o `forbidden`.
+`reason` és `not-found`, `forbidden` o, si un registre no s'ha pogut esborrar o restaurar, el codi de l'error (`conflict`, `operation-failed`) amb el `detail`. Els altres es fan: cada registre és independent. Una acció pròpia sense `permission` necessita, en un token amb abasts limitats, `recurs.<clau>` (`recurs.list` no és prou).
 
 ---
 
@@ -363,7 +363,7 @@ Operacions: `list`, `show`, `add`, `edit`, `delete`, `trash`, `restore`, `purge`
 
 **Com es pren cada decisió** (per a cada operació i registre):
 
-1. Sense paperera, `trash` i `restore` es deneguen; `restore` i `purge` també necessiten `trash`.
+1. Sense esborrat suau, `trash` i `restore` es deneguen i `purge` és el mateix que `delete`; amb esborrat suau, `restore` i `purge` també necessiten `trash`.
 2. Els **abasts del token** (si la petició porta token i `checkScopes` està actiu): l'operació hi ha de ser.
 3. El **resolutor de permisos** respon `true`, `false` o `null`. `false` denega: el resolutor té l'última paraula per denegar.
 4. Una regla `setPermission()` del recurs decideix.
@@ -598,15 +598,19 @@ AuthRoutes::register($routes, 'api/v1', [], \App\Controllers\Api\Login::class);
 | `POST /auth/token` | `kpapy:login` | Pas 1: `{"email", "password", "device_name"?, "scopes"?}` → `202` amb un repte |
 | `POST /auth/token/verify` | `kpapy:login` | Pas 2: `{"challenge", "code"}` → `201` `{"token", "token_type": "Bearer", "expires_at", "scopes"}` |
 | `DELETE /auth/token` | `kpapy` | Tanca la sessió: revoca el token actual (`204`) |
-| `POST /auth/token/refresh` | `kpapy` | Token nou amb el mateix nom i abasts; l'anterior es revoca (`201`) |
+| `POST /auth/token/refresh` | `kpapy` | Token nou amb el mateix nom, abasts i durada (mai més que `tokenLifetime`); l'anterior es revoca (`201`). `401` si la sessió té més de `tokenMaxAge` |
 | `GET /me/tokens` | `kpapy` | Tokens de l'usuari (necessita l'abast `tokens.manage`, vegeu més avall) |
 | `DELETE /me/tokens/{id}` | `kpapy` | Revoca un token (necessita l'abast `tokens.manage`) |
 
 **L'abast `tokens.manage`.** Un token només pot llistar i revocar els tokens del seu usuari si té abasts il·limitats (`*`) o inclou `Config\Kpapy::$tokensScope` (per defecte `tokens.manage`) o el seu comodí (`tokens.*`); qualsevol altre token rep `403 forbidden`. Les peticions sense token (un autenticador propi sense abasts, `Context::scopes() === null`) i `checkScopes = false` no tenen aquesta restricció. `Config\Kpapy::$tokensScopeRequired = false` torna al comportament de la 1.0 (qualsevol token de l'usuari).
 
+**Esdeveniments.** `kpapy.auth.refreshed` (`user`, `token_id`, `previous_token_id`) i `kpapy.auth.revoked` (`user`, `token_id`), a més dels de l'inici de sessió.
+
+**Comptes.** Un usuari bloquejat o desactivat (`active = 0`) no pot fer servir l'API, tampoc amb un token que ja tenia. Posa `requireActiveUser = false` si la teva aplicació no fa servir aquesta columna de Shield.
+
 ### Inici de sessió de les apps (`Kpapy\Auth\LoginController`)
 
-1. **Credencials.** Es comproven amb els hash de contrasenya de Shield (no s'inicia cap sessió web), amb límit per IP (filtre) i per compte (`rateLimitLogin`). Errònies → `401 invalid-credentials` (genèric); usuari bloquejat o inactiu → `403`.
+1. **Credencials.** Es comproven amb els hash de contrasenya de Shield (no s'inicia cap sessió web), amb límit per IP (filtre) i per compte (`rateLimitLogin`). Errònies → `401 invalid-credentials` (genèric); usuari bloquejat o inactiu → `403`. Uns `scopes` buits o no vàlids → `422`; sense, el token té els de `defaultScopes`.
 2. **Segon factor.** Es fa servir el primer mètode de `twoFactorMethods` que l'usuari té actiu, i la resposta és:
 
 ```json
@@ -707,6 +711,8 @@ En tots dos casos kpapy hi afegeix el que falta: `responses` (`200 OK`), els par
 | `checkScopes` | `true` | Aplica els abasts del token |
 | `authenticator` | `shield` | `shield`, `hmac` o una classe |
 | `tokenLifetime` | `2592000` (30 dies) | Segons; `0` = sense caducitat |
+| `requireActiveUser` | `true` | Els usuaris desactivats no poden fer servir l'API |
+| `tokenMaxAge` | `0` | Edat màxima d'una sessió que es va renovant, en segons (`0` = sense límit; necessita `php spark migrate -n Kpapy`) |
 | `defaultScopes` | `['*']` | Abasts dels tokens nous |
 | `tokensScopeRequired`, `tokensScope` | `true`, `tokens.manage` | `GET`/`DELETE me/tokens` només per a tokens il·limitats o amb aquest abast (`false`: qualsevol token, com a la 1.0) |
 | `trackTokenIps` | `false` | Desa la darrera adreça IP de cada token (`kpapy_token_usage`) i la retorna com a `last_ip` |
@@ -714,10 +720,12 @@ En tots dos casos kpapy hi afegeix el que falta: `responses` (`200 OK`), els par
 | `twoFactorMethods` | `['totp', 'email', 'web']` | Ordre de preferència |
 | `twoFactorProviders` | email, totp, web | Mètode → classe |
 | `challengeLifetime`, `challengeAttempts` | `300`, `5` | Segons i intents fallits |
+| `codeAttemptsPerUser`, `codeAttemptsWindow` | `10`, `900` | Codis incorrectes d'un usuari, siguin del repte que siguin, en aquests segons; després, `429` |
 | `profileUrl` | `''` | Perfil web amb els codis d'inici de sessió (s'envia a l'app) |
 | `requireHttps` | `true` | En producció |
 | `corsOrigins`, `corsHeaders`, `corsMaxAge` | `[]`, …, `3600` | CORS (`*` = qualsevol origen) |
 | `rateLimit`, `rateLimitPublic`, `rateLimitLogin` | `120`, `60`, `10` | Peticions per minut (`0` = sense límit) |
+| `rateLimitFailures` | `30` | Peticions per minut i IP amb un token que no existeix |
 | `uploadPath`, `uploadMaxSize` | `WRITEPATH/uploads/kpapy`, `2048` | Fitxers |
 | `uploadAllowed`, `imageAllowed` | documents i imatges | Extensions |
 | `uploadHandler` | `Kpapy\Storage\LocalUploadHandler` | Classe que desa, esborra i dona la URL dels fitxers ([Fitxers](#fitxers)); per camp: l'opció `handler` |

@@ -156,48 +156,36 @@ trait Writes
         $permission = $custom !== null ? ($custom['permission'] ?? null) : ($builtin[$action] ?? throw ApiException::validation(['action' => [lang('Kpapy.bulkUnknown', [$action])]]));
         $trash      = in_array($action, ['restore', 'purge'], true) ? 'with' : 'none';
 
-        $processed = [];
-        $skipped   = [];
-        $rows      = [];
-
-        foreach ($codes as $code) {
-            $code = is_scalar($code) ? (string) $code : '';
-            $id   = $this->decodeId($code);
-            $row  = $id === null ? null : $this->findRecord($id, $trash);
-
-            if ($row === null) {
-                $skipped[] = ['id' => $code, 'reason' => 'not-found'];
-
-                continue;
-            }
-
-            if ($permission !== null && ! $this->can($permission, $row)) {
-                $skipped[] = ['id' => $code, 'reason' => 'forbidden'];
-
-                continue;
-            }
-
-            $rows[$id] = $row;
+        // Una acció sense permís propi pot fer qualsevol cosa: amb "recurs.list" no n'hi ha prou
+        if ($custom !== null && $permission === null && ! $this->scopeAllows($action)) {
+            throw ApiException::forbidden();
         }
 
-        $message = null;
+        [$rows, $skipped] = $this->bulkRows($codes, $permission, $trash);
 
-        if ($rows !== []) {
-            if ($custom !== null) {
-                $message = ($custom['callback'])(array_map('strval', array_keys($rows)), $this);
-            } else {
-                foreach ($rows as $id => $row) {
-                    $id = (string) $id;
+        $processed = [];
+        $message   = null;
 
+        if ($custom !== null && $rows !== []) {
+            $message   = ($custom['callback'])(array_map('strval', array_keys($rows)), $this);
+            $processed = array_map(fn ($id): string => $this->encodeId((string) $id), array_keys($rows));
+        } elseif ($custom === null) {
+            foreach ($rows as $id => $row) {
+                $id = (string) $id;
+
+                // Cada registre és independent: el que no es pot fer es diu, i els altres es fan
+                try {
                     match ($action) {
                         'delete'  => $this->deleteRecord($id, $row, ! $this->softDeletes),
                         'purge'   => $this->deleteRecord($id, $row, true),
                         'restore' => $this->restoreRecord($id, $row),
                     };
+
+                    $processed[] = $this->encodeId($id);
+                } catch (ApiException $e) {
+                    $skipped[] = array_filter(['id' => $this->encodeId($id), 'reason' => $e->type, 'detail' => $e->getMessage()], static fn (string $v): bool => $v !== '');
                 }
             }
-
-            $processed = array_map(fn ($id): string => $this->encodeId((string) $id), array_keys($rows));
         }
 
         return $this->responder->item(array_filter([
@@ -205,6 +193,41 @@ trait Writes
             'skipped'   => $skipped,
             'message'   => is_string($message) ? $message : null,
         ], static fn ($v): bool => $v !== null));
+    }
+
+    /**
+     * Registres d'una acció massiva que existeixen i on es té permís, i els que se salten.
+     *
+     * @param array<array-key, mixed> $codes
+     *
+     * @return array{0: array<array-key, array<string, mixed>>, 1: list<array<string, string>>}
+     */
+    protected function bulkRows(array $codes, ?string $permission, string $trash): array
+    {
+        $ids     = [];
+        $skipped = [];
+        $rows    = [];
+
+        foreach ($codes as $code) {
+            $code       = is_scalar($code) ? (string) $code : '';
+            $ids[$code] = $this->decodeId($code);
+        }
+
+        $found = $this->findRecords(array_values(array_filter($ids, static fn (?string $id): bool => $id !== null)), $trash);
+
+        foreach ($ids as $code => $id) {
+            $row = $id === null ? null : ($found[$id] ?? null);
+
+            if ($row === null || ($permission !== null && ! $this->can($permission, $row))) {
+                $skipped[] = ['id' => (string) $code, 'reason' => $row === null ? 'not-found' : 'forbidden'];
+
+                continue;
+            }
+
+            $rows[$id] = $row;
+        }
+
+        return [$rows, $skipped];
     }
 
     // ------------------------------------------------------------------
@@ -350,40 +373,8 @@ trait Writes
         }
 
         // Validació: tots els camps a l'alta i amb PUT; només els enviats amb PATCH
-        $validate = $mode === 'add' || $full ? $fields : array_keys([...$data, ...$nn]);
-        $rules    = [];
-
-        foreach ($validate as $field) {
-            if ($this->isTranslated($field) || in_array($this->typeOf($field), ['upload', 'image'], true) || array_key_exists($field, $scope)) {
-                continue;
-            }
-
-            $fieldRules = $this->fieldRules($field, $mode, $id);
-
-            if ($fieldRules !== []) {
-                $rules[$field] = ['label' => $field, 'rules' => $fieldRules, 'errors' => $this->ruleMessages[$field] ?? []];
-            }
-        }
-
-        if ($rules !== []) {
-            $validation = service('validation', null, false);
-            $values     = $data;
-
-            foreach ($nn as $field => $ids) {
-                $values[$field] = $ids === [] ? '' : $ids;
-            }
-
-            if ($id !== null) {
-                $values[$this->primaryKey] = $id;
-            }
-
-            if (! $validation->setRules($rules)->run($values)) {
-                foreach ($validation->getErrors() as $field => $message) {
-                    $errors[$field] ??= [$message];
-                }
-            }
-        }
-
+        $validate = array_diff($mode === 'add' || $full ? $fields : array_keys([...$data, ...$nn]), array_keys($scope));
+        $errors += $this->validateData($validate, $data, $nn, $mode, $id);
         $errors += $this->validateTranslations($tr, $mode, $id);
 
         foreach ($files as $field => $file) {
@@ -400,111 +391,151 @@ trait Writes
     }
 
     /**
+     * @param array<array-key, string>    $fields
+     * @param array<string, mixed>        $data
+     * @param array<string, list<string>> $nn
+     *
+     * @return array<string, list<string>> camp => missatges
+     */
+    private function validateData(array $fields, array $data, array $nn, string $mode, ?string $id): array
+    {
+        $rules = [];
+
+        foreach ($fields as $field) {
+            if ($this->isTranslated($field) || in_array($this->typeOf($field), ['upload', 'image'], true)) {
+                continue;
+            }
+
+            $fieldRules = $this->fieldRules($field, $mode, $id);
+
+            if ($fieldRules !== []) {
+                $rules[$field] = ['label' => $field, 'rules' => $fieldRules, 'errors' => $this->ruleMessages[$field] ?? []];
+            }
+        }
+
+        if ($rules === []) {
+            return [];
+        }
+
+        $validation = service('validation', null, false);
+        $values     = $data;
+
+        foreach ($nn as $field => $ids) {
+            $values[$field] = $ids === [] ? '' : $ids;
+        }
+
+        if ($id !== null) {
+            $values[$this->primaryKey] = $id;
+        }
+
+        return $validation->setRules($rules)->run($values) ? [] : array_map(static fn (string $message): array => [$message], $validation->getErrors());
+    }
+
+    /**
      * Valor que es desa d'un camp. ['skip'] = no es desa (p. ex. contrasenya buida en editar).
      *
      * @return array{0: mixed}|array{0: 'skip'}
      */
     protected function convertInput(string $field, mixed $value, string $mode): array
     {
-        $type    = $this->typeOf($field);
-        $options = $this->typeOptions($field);
-
         if (isset($this->relations[$field])) {
-            if ($value === null || $value === '') {
-                return [null];
-            }
-
-            $relation = $this->relations[$field];
-            $decoded  = is_scalar($value) ? $this->decodeId((string) $value, $relation['table']) : null;
-
-            if ($decoded === null || ! $this->relatedExists($relation, [$decoded])) {
-                throw new ApiException(422, 'validation', lang('Kpapy.invalidRelation'));
-            }
-
-            return [$decoded];
+            return [$this->convertRelation($field, $value)];
         }
 
         if ($value === null) {
             return [null];
         }
 
-        switch ($type) {
-            case 'bool':
-                if (! is_bool($value) && ! in_array($value, [0, 1, '0', '1', 'true', 'false'], true)) {
-                    throw new ApiException(422, 'validation', lang('Kpapy.invalidBool'));
-                }
+        $type = $this->typeOf($field);
 
-                return [in_array($value, [true, 1, '1', 'true'], true) ? 1 : 0];
+        return match ($type) {
+            'bool'             => [$this->convertBool($value)],
+            'int'              => is_int($value) || (is_string($value) && preg_match('/^-?\d+$/', $value)) ? [(int) $value] : throw self::invalid('invalidNumber'),
+            'float', 'decimal' => is_numeric($value) ? [(string) $value] : throw self::invalid('invalidNumber'),
+            'date', 'datetime' => [$this->convertDate($value, $type === 'date' ? 'Y-m-d' : 'Y-m-d H:i:s')],
+            'json'             => [json_encode($value, JSON_UNESCAPED_UNICODE)],
+            'enum'             => is_scalar($value) && array_key_exists((string) $value, (array) ($this->typeOptions($field)['options'] ?? [])) ? [(string) $value] : throw self::invalid('invalidOption'),
+            'multiselect'      => [$this->convertMultiselect($field, $value)],
+            'password'         => $this->convertPassword($field, $value, $mode),
+            default            => is_scalar($value) ? [is_bool($value) ? (int) $value : (string) $value] : throw self::invalid('invalidText'),
+        };
+    }
 
-            case 'int':
-                if (! is_int($value) && ! (is_string($value) && preg_match('/^-?\d+$/', $value))) {
-                    throw new ApiException(422, 'validation', lang('Kpapy.invalidNumber'));
-                }
+    /**
+     * Error d'un valor; el text és una clau de l'arxiu d'idioma.
+     */
+    private static function invalid(string $text): ApiException
+    {
+        return new ApiException(422, 'validation', lang('Kpapy.' . $text));
+    }
 
-                return [(int) $value];
-
-            case 'float':
-            case 'decimal':
-                if (! is_numeric($value)) {
-                    throw new ApiException(422, 'validation', lang('Kpapy.invalidNumber'));
-                }
-
-                return [(string) $value];
-
-            case 'date':
-            case 'datetime':
-                $date = is_string($value) ? $this->parseDate($value, $type === 'date' ? 'Y-m-d' : 'Y-m-d H:i:s') : null;
-
-                if ($date === null && $value !== '') {
-                    throw new ApiException(422, 'validation', lang('Kpapy.invalidDate'));
-                }
-
-                return [$date];
-
-            case 'json':
-                return [json_encode($value, JSON_UNESCAPED_UNICODE)];
-
-            case 'enum':
-                if (! is_scalar($value) || ! array_key_exists((string) $value, (array) ($options['options'] ?? []))) {
-                    throw new ApiException(422, 'validation', lang('Kpapy.invalidOption'));
-                }
-
-                return [(string) $value];
-
-            case 'multiselect':
-                $values  = is_array($value) ? array_values(array_map('strval', $value)) : $this->decodeMulti($value);
-                $invalid = array_diff($values, array_map('strval', array_keys((array) ($options['options'] ?? []))));
-
-                if ($invalid !== []) {
-                    throw new ApiException(422, 'validation', lang('Kpapy.invalidOption'));
-                }
-
-                $values = array_values(array_unique($values));
-
-                if ($values === []) {
-                    return [($this->meta[$field]['nullable'] ?? true) ? null : ''];
-                }
-
-                return [($options['storage'] ?? 'json') === 'csv' ? implode(',', $values) : json_encode($values, JSON_UNESCAPED_UNICODE)];
-
-            case 'password':
-                if (! is_string($value)) {
-                    throw new ApiException(422, 'validation', lang('Kpapy.invalidText'));
-                }
-
-                if ($value === '' && $mode === 'edit') {
-                    return ['skip'];
-                }
-
-                return [($options['hash'] ?? true) ? password_hash($value, PASSWORD_DEFAULT) : $value];
-
-            default:
-                if (! is_scalar($value)) {
-                    throw new ApiException(422, 'validation', lang('Kpapy.invalidText'));
-                }
-
-                return [is_bool($value) ? (int) $value : (string) $value];
+    private function convertRelation(string $field, mixed $value): ?string
+    {
+        if ($value === null || $value === '') {
+            return null;
         }
+
+        $relation = $this->relations[$field];
+        $decoded  = is_scalar($value) ? $this->decodeId((string) $value, $relation['table']) : null;
+
+        return $decoded !== null && $this->relatedExists($relation, [$decoded]) ? $decoded : throw self::invalid('invalidRelation');
+    }
+
+    private function convertBool(mixed $value): int
+    {
+        if (! is_bool($value) && ! in_array($value, [0, 1, '0', '1', 'true', 'false'], true)) {
+            throw self::invalid('invalidBool');
+        }
+
+        return in_array($value, [true, 1, '1', 'true'], true) ? 1 : 0;
+    }
+
+    private function convertDate(mixed $value, string $format): ?string
+    {
+        $date = is_string($value) ? $this->parseDate($value, $format) : null;
+
+        return $date !== null || $value === '' ? $date : throw self::invalid('invalidDate');
+    }
+
+    private function convertMultiselect(string $field, mixed $value): ?string
+    {
+        $options = $this->typeOptions($field);
+
+        if (is_array($value) && array_filter($value, static fn ($one): bool => ! is_scalar($one)) !== []) {
+            throw self::invalid('invalidOption');
+        }
+
+        $values = is_array($value) ? array_values(array_map('strval', $value)) : $this->decodeMulti($value);
+
+        if (array_diff($values, array_map('strval', array_keys((array) ($options['options'] ?? [])))) !== []) {
+            throw self::invalid('invalidOption');
+        }
+
+        $values = array_values(array_unique($values));
+
+        if ($values === []) {
+            return ($this->meta[$field]['nullable'] ?? true) ? null : '';
+        }
+
+        return ($options['storage'] ?? 'json') === 'csv' ? implode(',', $values) : (string) json_encode($values, JSON_UNESCAPED_UNICODE);
+    }
+
+    /**
+     * Buida en editar: no es canvia.
+     *
+     * @return array{0: string}
+     */
+    private function convertPassword(string $field, mixed $value, string $mode): array
+    {
+        if (! is_string($value)) {
+            throw self::invalid('invalidText');
+        }
+
+        if ($value === '' && $mode === 'edit') {
+            return ['skip'];
+        }
+
+        return [($this->typeOptions($field)['hash'] ?? true) ? password_hash($value, PASSWORD_DEFAULT) : $value];
     }
 
     /**
@@ -660,6 +691,9 @@ trait Writes
         $values = [];
 
         foreach ($this->wheres as [$field, $value]) {
+            // "taula.camp" de la mateixa taula és el mateix camp
+            $field = str_starts_with($field, $this->table . '.') ? substr($field, strlen($this->table) + 1) : $field;
+
             if (! str_contains($field, ' ') && ! str_contains($field, '.') && (is_scalar($value) || $value === null)) {
                 $values[$field] = $value;
             }
@@ -725,16 +759,17 @@ trait Writes
             throw ApiException::forbidden();
         }
 
+        $this->warnOpenInput();
         $stored = [];
 
-        foreach ($files as $field => $file) {
-            $stored[$field] = $this->storeUpload($field, $file, [...(array) $old, ...$data], $id);
-            $data[$field]   = $stored[$field];
-        }
-
-        $this->db->transException(true)->transStart();
-
         try {
+            // Dins del try: si falla el segon fitxer, el primer no queda orfe
+            foreach ($files as $field => $file) {
+                $stored[$field] = $this->storeUpload($field, $file, [...(array) $old, ...$data], $id);
+                $data[$field]   = $stored[$field];
+            }
+
+            $this->db->transException(true)->transStart();
             $now = date('Y-m-d H:i:s');
 
             if ($mode === 'add') {
@@ -772,9 +807,10 @@ trait Writes
                 $this->syncTranslations((string) $id, $tr);
             }
 
+            $this->assertInScope((string) $id);
             $this->db->transComplete();
         } catch (Throwable $e) {
-            $this->db->transRollback();
+            $this->rollBack();
 
             foreach ($stored as $field => $path) {
                 $this->removeFile($field, $path, $id, [...(array) $old, ...$data]);
@@ -796,6 +832,27 @@ trait Writes
         $this->callHook('afterWrite', $mode === 'add' ? 'insert' : 'update', (string) $id, $data, $old);
 
         return (string) $id;
+    }
+
+    /**
+     * En desenvolupament, avisa que el client pot escriure tots els camps de la taula.
+     */
+    protected function warnOpenInput(): void
+    {
+        if (ENVIRONMENT === 'development' && $this->writeFields === null && $this->addFields === null && $this->editFields === null) {
+            log_message('warning', '[kpapy] "{resource}" lets the client write every column of the table: list them with writeFields().', ['resource' => $this->getResource()]);
+        }
+    }
+
+    /**
+     * El registre desat ha de continuar dins de where(): si no, no es desa (403). S'executa dins
+     * de la transacció i cobreix també les closures, els operadors i les columnes d'altres taules.
+     */
+    protected function assertInScope(string $id): void
+    {
+        if (($this->wheres !== [] || $this->whereCallbacks !== []) && $this->findRecord($id, 'with') === null) {
+            throw ApiException::forbidden(lang('Kpapy.outOfScope'));
+        }
     }
 
     /**
@@ -854,18 +911,7 @@ trait Writes
         }
 
         if ($purge || ! $this->softDeletes) {
-            $this->db->transStart();
-
-            foreach ($this->relationsNN as $nn) {
-                $this->db->table($nn['junction'])->where($nn['thisKey'], $id)->delete();
-            }
-
-            if ($this->translations !== null) {
-                $this->db->table($this->translations['table'])->where($this->translations['fk'], $id)->delete();
-            }
-
-            $this->db->table($this->table)->where($this->primaryKey, $id)->delete();
-            $this->db->transComplete();
+            $this->purgeRows($id);
 
             foreach ($this->types as $field => $type) {
                 if (in_array($type['type'], ['upload', 'image'], true) && ! empty($row[$field]) && ($type['options']['deleteFiles'] ?? true)) {
@@ -878,6 +924,61 @@ trait Writes
 
         $this->callHook('afterDelete', $id, $row, $purge);
         $this->callHook('afterWrite', 'delete', $id, [], $row);
+    }
+
+    /**
+     * Esborra el registre, les files de les relacions N-N i les traduccions, tot o res. Si una
+     * clau forana ho impedeix, res no s'esborra i la resposta és 409.
+     */
+    protected function purgeRows(string $id): void
+    {
+        $this->db->transException(true)->transStart();
+
+        try {
+            foreach ($this->relationsNN as $nn) {
+                $this->db->table($nn['junction'])->where($nn['thisKey'], $id)->delete();
+            }
+
+            if ($this->translations !== null) {
+                $this->db->table($this->translations['table'])->where($this->translations['fk'], $id)->delete();
+            }
+
+            $this->db->table($this->table)->where($this->primaryKey, $id)->delete();
+            $this->db->transComplete();
+        } catch (Throwable $e) {
+            $this->rollBack();
+
+            throw self::isForeignKeyError($e) ? ApiException::conflict(lang('Kpapy.inUse')) : $e;
+        } finally {
+            $this->db->transException(false);
+        }
+    }
+
+    /**
+     * Desfà la transacció i en neteja l'estat: si no, CodeIgniter desfaria també, en silenci, les
+     * següents de la petició. Dins d'una transacció de l'aplicació, l'estat és seu.
+     */
+    protected function rollBack(): void
+    {
+        $this->db->transRollback();
+
+        if ((int) $this->db->transDepth === 0) {
+            $this->db->resetTransStatus();
+        }
+    }
+
+    /**
+     * Un altre registre apunta al que es vol esborrar (MySQL, PostgreSQL, SQL Server i SQLite).
+     */
+    protected static function isForeignKeyError(Throwable $e): bool
+    {
+        for ($error = $e; $error !== null; $error = $error->getPrevious()) {
+            if (in_array((int) $error->getCode(), [1217, 1451, 547], true) || stripos($error->getMessage(), 'foreign key') !== false) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**

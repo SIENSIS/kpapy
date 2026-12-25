@@ -45,6 +45,8 @@ return [
     'translationRequired' => 'Cal un valor en "{0}".',
     'bulkInvalid'         => 'Envia una "action" i una llista d\'"ids".',
     'bulkUnknown'         => 'Acció massiva desconeguda: "{0}".',
+    'outOfScope'          => 'El registre deixaria de ser entre els que pots veure.',
+    'inUse'               => 'Hi ha altres registres que el fan servir: no es pot esborrar.',
 
     // Files
     'fileMissing'      => 'Envia un fitxer.',
@@ -75,6 +77,8 @@ return [
         'pendingNone'        => 'No hi ha cap inici de sessió pendent.',
         'tokenCreated'       => 'Copia el token ara: no es tornarà a mostrar.',
         'tokensScope'        => 'Aquest token no pot gestionar tokens: necessita l\'abast "{0}".',
+        'invalidScopes'      => 'Hi ha abasts que no són vàlids. Escriu-los com "books.list", o treu "scopes".',
+        'signInAgain'        => 'La sessió s\'ha acabat. Torna a iniciar-la.',
     ],
 
     // Errors of the developer (exceptions)
@@ -89,6 +93,7 @@ return [
         'maskFailed'        => 'Kpapy: no s\'ha pogut emmascarar l\'identificador.',
         'opensslRequired'   => 'Kpapy: per emmascarar identificadors cal l\'extensió openssl de PHP.',
         'maskKeyTooShort'   => 'Kpapy: $maskKey ha de tenir com a mínim 32 caràcters.',
+        'encryptionKeyTooShort' => 'Kpapy: la clau d\'encriptació de CodeIgniter (Config\\Encryption::$key) ha de tenir almenys 16 bytes. Crea\'n una amb "php spark key:generate" o defineix $maskKey.',
         'cannotCreateDir'   => 'Kpapy: no es pot crear el directori "{0}".',
         'invalidKeyFile'    => 'Kpapy: el fitxer de clau "{0}" no és vàlid.',
         'invalidUploadHandler' => 'Kpapy: el gestor de fitxers del camp "{0}" no implementa Kpapy\\Storage\\UploadHandler.',

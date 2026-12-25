@@ -2,7 +2,7 @@
 
 [English](README_EN.md) · **Català**
 
-Generador automàtic d'API REST per a **CodeIgniter 4** (4.4 o posterior, PHP 8.1+).
+Generador automàtic d'API REST per a **CodeIgniter 4** (4.7.7 o posterior, PHP 8.2+).
 
 
 Descrius un recurs (una taula o un model, els seus camps, relacions, filtres i permisos) en un mètode de controlador, i kpapy en serveix una API JSON segura i documentada. Només cal una ruta i un mètode.
@@ -49,7 +49,7 @@ composer require siensis/kpapy
 
 Composer afegeix la restricció `^1.0` al `composer.json`; `composer update siensis/kpapy` porta les noves versions 1.x (sense canvis incompatibles dins d'una versió principal; vegeu [CHANGELOG.md](CHANGELOG.md)).
 
-Requisits: PHP 8.1+, CodeIgniter 4.4+. Opcionals:
+Requisits: PHP 8.2+, CodeIgniter 4.7.7+. Opcionals:
 
 - [`codeigniter4/shield`](https://shield.codeigniter.com/): autenticació amb tokens, abasts i l'inici de sessió de les apps. Sense Shield pots fer servir recursos públics o escriure el teu propi `Authenticator`.
 
@@ -187,11 +187,12 @@ Els títols dels errors i els missatges de validació i d'autenticació estan en
 
 - Les rutes de l'API no fan servir mai galetes ni sessió: l'autenticació és un token d'accés de Shield (o un token HMAC) a la capçalera `Authorization`, i per això el CSRF no hi té sentit. Exclou-les del filtre `csrf` i no barregis mai l'API amb rutes autenticades per sessió.
 - Els permisos es comproven al servidor per a cada operació, registre i operació pròpia; els abasts del token només poden **restringir** el que pot fer l'usuari.
-- `where()` limita totes les operacions: un registre de fora és `404`, mai no es revela. Les condicions d'igualtat també **s'imposen en escriure**.
+- `where()` limita totes les operacions: un registre de fora és `404`, mai no es revela. Les condicions d'igualtat també **s'imposen en escriure**, i una escriptura que en surti es desfà (`403`).
 - Del cos de la petició només es llegeixen els camps que es poden escriure (protecció d'assignació massiva); amb `strictInput`, la resta es refusa.
 - Els camps sensibles (`password`, `token`, `secret`…) no es retornen mai si no es demanen explícitament; les contrasenyes es desen amb hash.
 - Els identificadors emmascarats van xifrats i signats; un codi fals o modificat és `404`.
 - Els fitxers privats només se serveixen amb URL signades que caduquen.
-- L'inici de sessió de les apps té límit de peticions per IP i per compte, missatges genèrics, reptes d'un sol ús amb intents limitats i sempre un segon factor.
+- L'inici de sessió de les apps té límit de peticions per IP i per compte, missatges genèrics, reptes d'un sol ús amb intents limitats i sempre un segon factor. Els codis incorrectes també compten per usuari, siguin del repte que siguin, i els tokens inexistents, per IP.
+- Els usuaris bloquejats i desactivats perden l'API a l'instant, també amb els tokens que ja tenien.
 - Els tokens personals només es creen des del perfil web (`TokenService`), mai des de l'API: un token filtrat no en pot crear d'altres.
 - En producció es refusen les peticions que no són HTTPS (`requireHttps`), i els errors no inclouen mai detalls interns.

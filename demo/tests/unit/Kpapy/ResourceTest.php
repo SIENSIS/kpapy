@@ -363,7 +363,170 @@ final class ResourceTest extends CIUnitTestCase
     {
         $this->assertSame(404, $this->api('GET', 'books/abc')->render()->getStatusCode());
         $this->assertSame(405, $this->api('PUT', 'books')->render()->getStatusCode());
-        $this->assertSame(415, $this->api('POST', 'books', [], null, ['Content-Type' => 'text/plain'])->setPermission('add', true)->render()->getStatusCode() === 415 ? 415 : 415);
+        $this->assertSame(415, $this->api('POST', 'books', [], ['title' => 'x'], ['Content-Type' => 'text/plain'])->render()->getStatusCode());
         $this->assertSame(['list', 'show', 'add', 'edit', 'delete', 'search', 'filters', 'bulk', 'trash', 'restore', 'purge'], $this->api()->permissionCatalogue());
+    }
+
+    /**
+     * Taula sense paperera, amb una altra que hi apunta.
+     */
+    private function shelves(string $method, string $path, ?array $body = null, array $query = []): Resource
+    {
+        $forge = \Config\Database::forge($this->DBGroup);
+
+        if (! $this->db->tableExists('kp_shelves')) {
+            $forge->addField(['id' => ['type' => 'INTEGER', 'auto_increment' => true], 'name' => ['type' => 'VARCHAR', 'constraint' => 40], 'owner_id' => ['type' => 'INTEGER', 'null' => true], 'marks' => ['type' => 'VARCHAR', 'constraint' => 80, 'null' => true]])
+                ->addPrimaryKey('id')->createTable('kp_shelves');
+            $forge->addField(['id' => ['type' => 'INTEGER', 'auto_increment' => true], 'shelf_id' => ['type' => 'INTEGER']])
+                ->addPrimaryKey('id')->addForeignKey('shelf_id', 'kp_shelves', 'id')->createTable('kp_boxes');
+            $this->db->table('kp_shelves')->insertBatch([['id' => 1, 'name' => 'A 100%', 'owner_id' => 1, 'marks' => 'red,blue'], ['id' => 2, 'name' => 'B_1', 'owner_id' => 1, 'marks' => 'blue'], ['id' => 3, 'name' => 'BX1', 'owner_id' => 2, 'marks' => 'darkblue']]);
+            $this->db->table('kp_boxes')->insert(['shelf_id' => 1]);
+            $this->db->query('PRAGMA foreign_keys = ON');
+        }
+
+        $this->api($method, $path, $query, $body);
+
+        return (new Resource(new KpapyConfig()))->setTable('kp_shelves')->setBasePath('shelves');
+    }
+
+    protected function tearDown(): void
+    {
+        $forge = \Config\Database::forge($this->DBGroup);
+        $forge->dropTable('kp_boxes', true);
+        $forge->dropTable('kp_shelves', true);
+        parent::tearDown();
+    }
+
+    public function testADeleteStoppedByAForeignKeyIsNotDone(): void
+    {
+        $after = [];
+        $hook  = static function (string $id) use (&$after): void {
+            $after[] = $id;
+        };
+
+        $response = $this->shelves('DELETE', 'shelves/1')->afterDelete($hook)->render();
+        $this->assertSame([409, 'conflict'], [$response->getStatusCode(), $this->json($response)['code']]);
+        $this->assertSame([], $after);
+        $this->assertSame(3, $this->db->table('kp_shelves')->countAllResults());
+
+        // In bulk, the others are done and this one is named
+        $body = $this->json($this->shelves('POST', 'shelves/bulk', ['action' => 'delete', 'ids' => ['1', '2', '3']])->afterDelete($hook)->render())['data'];
+        $this->assertSame(['2', '3'], $body['processed']);
+        $this->assertSame([['1', 'conflict']], array_map(static fn (array $one): array => [$one['id'], $one['reason']], $body['skipped']));
+        $this->assertSame(['2', '3'], $after);
+        $this->assertSame(1, $this->db->table('kp_shelves')->countAllResults());
+    }
+
+    public function testNothingIsSavedOutsideTheScope(): void
+    {
+        $closure = static fn (Resource $api): Resource => $api->where(static fn ($builder) => $builder->where('kp_shelves.owner_id', 1));
+        $this->assertSame(403, $closure($this->shelves('POST', 'shelves', ['name' => 'Evil', 'owner_id' => 2]))->render()->getStatusCode());
+        $this->assertSame(403, $closure($this->shelves('PATCH', 'shelves/1', ['owner_id' => 2]))->render()->getStatusCode());
+        $this->assertSame(['1', '3'], [(string) $this->db->table('kp_shelves')->where('id', 1)->get()->getRow()->owner_id, (string) $this->db->table('kp_shelves')->countAllResults()]);
+        $this->assertSame(201, $closure($this->shelves('POST', 'shelves', ['name' => 'Mine', 'owner_id' => 1]))->render()->getStatusCode());
+
+        // "table.field" is the same field: its value is written
+        $this->shelves('POST', 'shelves', ['name' => 'Own', 'owner_id' => 2])->where('kp_shelves.owner_id', 1)->render();
+        $this->assertSame('1', (string) $this->db->table('kp_shelves')->where('name', 'Own')->get()->getRow()->owner_id);
+    }
+
+    public function testPurgeWithoutATrashIsADelete(): void
+    {
+        $bulk = ['action' => 'purge', 'ids' => ['2']];
+        $this->assertSame([['id' => '2', 'reason' => 'forbidden']], $this->json($this->shelves('POST', 'shelves/bulk', $bulk)->unsetDelete()->render())['data']['skipped']);
+
+        Context::set(null, ['kp_shelves.list']);
+        $this->assertSame([], $this->json($this->shelves('POST', 'shelves/bulk', $bulk)->render())['data']['processed']);
+        $ran  = false;
+        $mark = static function () use (&$ran): void {
+            $ran = true;
+        };
+        $this->assertSame(403, $this->shelves('POST', 'shelves/bulk', ['action' => 'mark', 'ids' => ['2']])->addBulkAction('mark', $mark)->render()->getStatusCode(), 'reading is not enough');
+        $this->assertFalse($ran);
+        Context::set(null, ['kp_shelves.list', 'kp_shelves.mark']);
+        $this->shelves('POST', 'shelves/bulk', ['action' => 'mark', 'ids' => ['2']])->addBulkAction('mark', $mark)->render();
+        $this->assertTrue($ran);
+        Context::reset();
+        $this->assertSame(['2'], $this->json($this->shelves('POST', 'shelves/bulk', $bulk)->render())['data']['processed']);
+    }
+
+    public function testSearchesAreLiteral(): void
+    {
+        $names = fn (array $query, ?callable $with = null): array => array_column($this->json(($with ?? static fn (Resource $r): Resource => $r)($this->shelves('GET', 'shelves', null, $query))->render())['data'], 'name');
+        $this->assertSame(['A 100%'], $names(['q' => '%']));
+        $this->assertSame(['B_1'], $names(['q' => 'B_1']));
+        $this->assertSame(['B_1'], $names(['filter' => ['name' => ['like' => 'B_']]], static fn (Resource $r): Resource => $r->filters(['name'])));
+
+        $marks = static fn (Resource $r): Resource => $r->fieldType('marks', 'multiselect', ['options' => ['red' => 'Red', 'blue' => 'Blue', 'darkblue' => 'Dark'], 'storage' => 'csv'])->filters(['marks']);
+        $this->assertSame(['A 100%', 'B_1'], $names(['filter' => ['marks' => 'blue']], $marks));
+
+        $this->db->table('kp_shelves')->where('id', 3)->update(['marks' => json_encode(['café/te'], JSON_UNESCAPED_UNICODE)]);
+        $json = static fn (Resource $r): Resource => $r->fieldType('marks', 'multiselect', ['options' => ['café/te' => 'Café']])->filters(['marks']);
+        $this->assertSame(['BX1'], $names(['filter' => ['marks' => 'café/te']], $json));
+    }
+
+    public function testCursorsAndPagesFromOutside(): void
+    {
+        $config          = new KpapyConfig();
+        $config->maskIds = true;
+        $config->maskKey = str_repeat('k', 40);
+
+        $page = fn (array $query) => $this->api('GET', 'books', $query, null, [], $config)->cursorPagination('id', 'asc')->render();
+        $next = $this->json($page(['per_page' => '1']))['meta']['next_cursor'];
+        $this->assertSame($next, $this->json($page(['per_page' => '1']))['meta']['next_cursor'], 'always the same, so the ETag of the list does not change');
+        $this->assertStringNotContainsString('[', (string) base64_decode(strtr($next, '-_', '+/')), 'the real id cannot be read');
+        $this->assertCount(1, $this->json($page(['per_page' => '1', 'cursor' => $next]))['data']);
+
+        foreach ([substr($next, 0, -2) . 'AA', 'x', rtrim(strtr(base64_encode('{"a":1,"b":2}'), '+/', '-_'), '=')] as $forged) {
+            $this->assertSame(400, $page(['cursor' => $forged])->getStatusCode());
+        }
+
+        $this->assertSame(400, $this->api('GET', 'books', ['page' => '9223372036854775807'])->render()->getStatusCode());
+        $this->assertSame(200, $this->api('GET', 'books', ['page' => '99999'])->render()->getStatusCode());
+    }
+
+    public function testWhatIsNotShownCannotBeAskedFor(): void
+    {
+        $this->assertSame(400, $this->api('GET', 'books/1', ['include' => 'author'])->fields(['id', 'title'])->render()->getStatusCode());
+        $this->assertSame(200, $this->api('GET', 'books/1', ['include' => 'author'])->fields(['id', 'title', 'author_id'])->render()->getStatusCode());
+        $this->assertSame(400, $this->api('GET', 'books', ['fields' => 'title,year'])->unsetShow()->listFields(['title'])->render()->getStatusCode());
+        $this->assertSame(200, $this->api('GET', 'books', ['fields' => 'title,year'])->listFields(['title'])->render()->getStatusCode());
+    }
+
+    public function testAShortEncryptionKeyIsRefused(): void
+    {
+        $old                      = config('Encryption')->key;
+        config('Encryption')->key = 'abc';
+
+        try {
+            $this->expectExceptionMessage('16 bytes');
+            \Kpapy\Secret::key(new KpapyConfig(), 'x');
+        } finally {
+            config('Encryption')->key = $old;
+        }
+    }
+
+    public function testAModelGivesItsFieldsRulesAndTrash(): void
+    {
+        $model = new class () extends \CodeIgniter\Model {
+            protected $table           = 'kp_books';
+            protected $allowedFields   = ['title', 'year'];
+            protected $useSoftDeletes  = true;
+            protected $useTimestamps   = true;
+            protected $validationRules = ['title' => 'required|min_length[3]'];
+        };
+        $api = function (string $method, string $path, ?array $body = null) use ($model): ResponseInterface {
+            $this->api($method, $path, [], $body);
+
+            return (new Resource(new KpapyConfig()))->setModel($model)->setBasePath('books')->render();
+        };
+
+        $this->assertSame(422, $api('POST', 'books', ['title' => 'x'])->getStatusCode());
+        $id  = $this->json($api('POST', 'books', ['title' => 'With a model', 'year' => 1999, 'owner_id' => 9]))['data']['id'];
+        $row = $this->db->table('kp_books')->where('id', $id)->get()->getRowArray();
+        $this->assertSame([1999, null], [(int) $row['year'], $row['owner_id']], 'only the allowed fields');
+        $this->assertNotNull($row['created_at']);
+        $this->assertSame(204, $api('DELETE', 'books/' . $id)->getStatusCode());
+        $this->assertNotNull($this->db->table('kp_books')->where('id', $id)->get()->getRowArray()['deleted_at']);
     }
 }

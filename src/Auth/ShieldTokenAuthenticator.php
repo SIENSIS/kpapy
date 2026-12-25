@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Kpapy\Auth;
 
 use CodeIgniter\HTTP\IncomingRequest;
+use CodeIgniter\Shield\Models\UserIdentityModel;
 use Kpapy\Http\ApiException;
 use RuntimeException;
 
@@ -30,21 +31,34 @@ class ShieldTokenAuthenticator implements Authenticator
             return null;
         }
 
+        $credentials = $this->credentials($header);
+        $failures    = new FailedRequests();
+        $ip          = $request->getIPAddress();
+
+        // Una adreça que envia molts tokens inexistents s'ha d'esperar, i Shield no en desa cap fila
+        // més. Els tokens que existeixen no en pateixen les conseqüències (p. ex. darrere d'un NAT).
+        if ($failures->blockedFor($ip) > 0 && ! $this->exists($credentials)) {
+            throw ApiException::tooManyRequests($failures->blockedFor($ip));
+        }
+
         $auth   = auth($this->authenticator)->getAuthenticator();
-        $result = $auth->attempt($this->credentials($header));
+        $result = $auth->attempt($credentials);
 
         if (! $result->isOK()) {
+            $failures->record($ip);
+
             throw ApiException::unauthorized((string) $result->reason());
         }
 
         $user  = $auth->getUser();
         $token = $user === null ? null : $this->currentToken($user);
 
-        if ($user === null || (method_exists($user, 'isBanned') && $user->isBanned())) {
+        if ($user === null || ! Accounts::canUseApi($user)) {
             throw ApiException::unauthorized();
         }
 
-        $scopes = is_object($token) && isset($token->scopes) ? array_values((array) $token->scopes) : null;
+        // Un token sense abasts no pot fer res; null (sense límits) només quan no hi ha token
+        $scopes = is_object($token) ? array_values((array) ($token->scopes ?? [])) : null;
 
         return ['user' => $user, 'scopes' => $scopes, 'token' => $token];
     }
@@ -52,6 +66,21 @@ class ShieldTokenAuthenticator implements Authenticator
     protected function currentToken(object $user): ?object
     {
         return method_exists($user, 'currentAccessToken') ? $user->currentAccessToken() : null;
+    }
+
+    /**
+     * El token existeix (encara que no sigui vàlid)?
+     *
+     * @param array<string, string> $credentials
+     */
+    protected function exists(array $credentials): bool
+    {
+        return $this->identityExists('access_token', hash('sha256', $credentials['token']));
+    }
+
+    protected function identityExists(string $type, string $secret): bool
+    {
+        return model(UserIdentityModel::class)->builder()->where(['type' => $type, 'secret' => $secret])->countAllResults() > 0;
     }
 
     /**

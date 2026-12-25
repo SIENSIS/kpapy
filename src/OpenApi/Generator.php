@@ -142,7 +142,8 @@ class Generator
     protected function customOperations(): array
     {
         $collection = $this->collection();
-        $result     = [];
+        /** @var array<string, array{0: string, 1: string, 2: array<string, mixed>, 3: bool}> $result */
+        $result = [];
 
         foreach (['get', 'post', 'put', 'patch', 'delete'] as $method) {
             foreach (array_unique([strtoupper($method), $method]) as $verb) {
@@ -452,7 +453,7 @@ class Generator
             if (is_array($value) && $value !== []) {
                 $out .= rtrim($prefix) . "\n" . self::toYaml($value, $indent + 1);
             } elseif ($value instanceof \stdClass || $value === []) {
-                $out .= $prefix . ($value === [] && array_is_list($value) ? '[]' : '{}') . "\n";
+                $out .= $prefix . ($value === [] ? '[]' : '{}') . "\n";
             } else {
                 $out .= $prefix . self::yamlScalar($value) . "\n";
             }

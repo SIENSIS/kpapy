@@ -45,6 +45,8 @@ return [
     'translationRequired' => 'Se requiere un valor en "{0}".',
     'bulkInvalid'         => 'Envía una "action" y una lista de "ids".',
     'bulkUnknown'         => 'Acción masiva desconocida: "{0}".',
+    'outOfScope'          => 'El registro dejaría de estar entre los que puedes ver.',
+    'inUse'               => 'Hay otros registros que lo usan: no se puede borrar.',
 
     // Files
     'fileMissing'      => 'Envía un archivo.',
@@ -75,6 +77,8 @@ return [
         'pendingNone'        => 'No hay ningún inicio de sesión pendiente.',
         'tokenCreated'       => 'Copia el token ahora: no se volverá a mostrar.',
         'tokensScope'        => 'Este token no puede gestionar tokens: necesita el ámbito "{0}".',
+        'invalidScopes'      => 'Hay ámbitos que no son válidos. Escríbelos como "books.list", o quita "scopes".',
+        'signInAgain'        => 'La sesión ha terminado. Vuelve a iniciarla.',
     ],
 
     // Errors of the developer (exceptions)
@@ -89,6 +93,7 @@ return [
         'maskFailed'        => 'Kpapy: no se ha podido enmascarar el identificador.',
         'opensslRequired'   => 'Kpapy: para enmascarar identificadores se necesita la extensión openssl de PHP.',
         'maskKeyTooShort'   => 'Kpapy: $maskKey debe tener como mínimo 32 caracteres.',
+        'encryptionKeyTooShort' => 'Kpapy: la clave de cifrado de CodeIgniter (Config\\Encryption::$key) debe tener al menos 16 bytes. Crea una con "php spark key:generate" o define $maskKey.',
         'cannotCreateDir'   => 'Kpapy: no se puede crear el directorio "{0}".',
         'invalidKeyFile'    => 'Kpapy: el archivo de clave "{0}" no es válido.',
         'invalidUploadHandler' => 'Kpapy: el gestor de archivos del campo "{0}" no implementa Kpapy\\Storage\\UploadHandler.',
