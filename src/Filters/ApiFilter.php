@@ -16,6 +16,7 @@ use Kpapy\Auth\ShieldTokenAuthenticator;
 use Kpapy\Auth\TokenUsage;
 use Kpapy\Config\Kpapy as KpapyConfig;
 use Kpapy\Http\ApiException;
+use Kpapy\Http\ClientAddress;
 use Kpapy\Http\Responder;
 use RuntimeException;
 
@@ -72,7 +73,7 @@ class ApiFilter implements FilterInterface
             }
 
             $limit = in_array('login', $arguments, true) ? $config->rateLimitLogin : ($result === null ? $config->rateLimitPublic : $config->rateLimit);
-            $key   = $result !== null && isset($result['token']->id) ? 'kpapy-t' . $result['token']->id : 'kpapy-ip' . md5($request->getIPAddress()) . (in_array('login', $arguments, true) ? '-login' : '');
+            $key   = $result !== null && isset($result['token']->id) ? 'kpapy-t' . $result['token']->id : 'kpapy-ip' . ClientAddress::key($request->getIPAddress()) . (in_array('login', $arguments, true) ? '-login' : '');
 
             $this->throttle($key, $limit);
         } catch (ApiException $e) {

@@ -543,6 +543,8 @@ Registered automatically (`Kpapy\Config\Registrar`). For every API route:
 | `kpapy:login` | None | `rateLimitLogin` per IP |
 | `kpapy:hmac` | Shield HMAC token | `rateLimit` per token |
 
+The limits per IP count an IPv6 address by its **/64 network** (*since 1.3.1*): one connection has millions of addresses, and with a different one in each request it would never reach the limit.
+
 It also: answers CORS preflights (`OPTIONS`) and adds `Access-Control-Allow-Origin` (+ `Vary: Origin`, exposed headers `ETag`, `Location`, `Retry-After`) for the origins in `corsOrigins`; refuses non-HTTPS requests in production (`requireHttps`); stores the user, the scopes and the token in `Kpapy\Auth\Context`. `429` responses carry `Retry-After`.
 
 ---

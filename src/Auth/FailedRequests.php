@@ -5,9 +5,10 @@ declare(strict_types=1);
 namespace Kpapy\Auth;
 
 use Kpapy\Config\Kpapy as KpapyConfig;
+use Kpapy\Http\ClientAddress;
 
 /**
- * Peticions amb un token que no és vàlid, per adreça IP (Config\Kpapy::$rateLimitFailures per minut).
+ * Peticions amb un token que no és vàlid, per adreça IP o xarxa /64 en IPv6 (Config\Kpapy::$rateLimitFailures per minut).
  */
 class FailedRequests
 {
@@ -39,6 +40,6 @@ class FailedRequests
 
     protected function key(string $ip): string
     {
-        return 'kpapy-failed-' . md5($ip);
+        return 'kpapy-failed-' . ClientAddress::key($ip);
     }
 }

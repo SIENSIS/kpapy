@@ -543,6 +543,8 @@ Es registra sol (`Kpapy\Config\Registrar`). Per a cada ruta de l'API:
 | `kpapy:login` | Cap | `rateLimitLogin` per IP |
 | `kpapy:hmac` | Token HMAC de Shield | `rateLimit` per token |
 
+Els límits per IP compten una adreça IPv6 per la seva **xarxa /64** (*des de la 1.3.1*): una connexió té milions d'adreces i, amb una de diferent a cada petició, no arribaria mai al límit.
+
 També: respon les peticions prèvies de CORS (`OPTIONS`) i afegeix `Access-Control-Allow-Origin` (+ `Vary: Origin`, capçaleres exposades `ETag`, `Location`, `Retry-After`) per als orígens de `corsOrigins`; refusa les peticions que no són HTTPS en producció (`requireHttps`); desa l'usuari, els abasts i el token a `Kpapy\Auth\Context`. Les respostes `429` porten `Retry-After`.
 
 ---

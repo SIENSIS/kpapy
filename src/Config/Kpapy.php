@@ -244,6 +244,7 @@ class Kpapy extends BaseConfig
 
     /**
      * Peticions per minut per token (o per IP si no n'hi ha). 0 = sense límit.
+     * En IPv6, els límits per IP compten la xarxa /64 sencera: una connexió en té moltes adreces.
      */
     public int $rateLimit       = 120;
     public int $rateLimitPublic = 60;
