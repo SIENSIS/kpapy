@@ -3,10 +3,22 @@
     "description": "Generador automàtic d'API REST per a CodeIgniter 4 · Automatic REST API generator for CodeIgniter 4",
     "type": "library",
     "license": "MIT",
-    "keywords": ["codeigniter", "codeigniter4", "api", "rest", "json", "openapi", "shield"],
+    "keywords": [
+        "codeigniter",
+        "codeigniter4",
+        "api",
+        "rest",
+        "json",
+        "openapi",
+        "shield"
+    ],
     "require": {
-        "php": "^8.1",
-        "codeigniter4/framework": "^4.4"
+        "php": "^8.2",
+        "ext-fileinfo": "*",
+        "ext-json": "*",
+        "ext-mbstring": "*",
+        "ext-openssl": "*",
+        "codeigniter4/framework": "^4.7.7"
     },
     "suggest": {
         "codeigniter4/shield": "Access tokens with scopes and login for apps with two-factor authentication",
@@ -18,7 +30,9 @@
         }
     },
     "archive": {
-        "exclude": ["/demo"]
+        "exclude": [
+            "/demo"
+        ]
     },
     "minimum-stability": "stable"
 }

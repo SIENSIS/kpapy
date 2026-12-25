@@ -1,0 +1,38 @@
+name: CI
+
+# Only by hand, from the "Run workflow" button. No artifacts nor caches.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    name: Checks (PHP ${{ matrix.php }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        php: ['8.2', '8.4']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: ${{ matrix.php }}
+          extensions: intl, mbstring, json, openssl, fileinfo, gd, sqlite3
+          coverage: none
+      - name: Validate composer.json
+        run: composer validate --strict
+      - name: Install the test application
+        working-directory: demo
+        run: composer install --no-interaction --no-progress --prefer-dist
+      - name: Known vulnerabilities
+        working-directory: demo
+        run: composer audit
+      - name: Static analysis
+        working-directory: demo
+        run: vendor/bin/phpstan analyse -c ../phpstan.neon.dist --no-progress --memory-limit=1G
+      - name: Tests
+        working-directory: demo
+        run: vendor/bin/phpunit --no-coverage
