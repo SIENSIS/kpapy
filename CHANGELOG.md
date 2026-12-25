@@ -5,6 +5,8 @@ Documentation is in English and Catalan: [README_EN.md](README_EN.md) · [README
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-25
+
 Fixes of the security review of 2026-12-25 (ISO/IEC 27001 and ISO/IEC 5055). **Read "Changed" before updating.**
 
 ### Security
@@ -153,7 +155,9 @@ with `composer update siensis/kpapy`. The Composer package does not include the 
 (`demo/`) nor the screenshots (`.gitattributes`); the documentation (`docs/`) and the integrated
 demo (`src/Demo`) are included.
 
-[Unreleased]: https://github.com/SIENSIS/kpapy/compare/v1.1.0...HEAD
+[Unreleased]: https://github.com/SIENSIS/kpapy/compare/v1.3.0...HEAD
+[1.3.0]: https://github.com/SIENSIS/kpapy/compare/v1.2.0...v1.3.0
+[1.2.0]: https://github.com/SIENSIS/kpapy/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/SIENSIS/kpapy/compare/v1.0.1...v1.1.0
 [1.0.1]: https://github.com/SIENSIS/kpapy/compare/v1.0.0...v1.0.1
 [1.0.0]: https://github.com/SIENSIS/kpapy/releases/tag/v1.0.0
